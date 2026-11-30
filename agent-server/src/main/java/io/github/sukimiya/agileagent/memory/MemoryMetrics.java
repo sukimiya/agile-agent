@@ -223,6 +223,27 @@ public class MemoryMetrics {
                 .register(meters).increment();
     }
 
+    /** One autoDream opportunity completed. {@code decision} is {@code NO_CHANGE} or {@code WRITE}. */
+    public void autoDreamCompleted(String decision) {
+        Counter.builder("memory.autodream.completed").tag("decision", decision == null ? "UNKNOWN" : decision)
+                .description("Completed autoDream opportunities, including a decision to write nothing")
+                .register(meters).increment();
+    }
+
+    /** One derived write from an autoDream decision was dropped. The opportunity still completes. */
+    public void autoDreamRejected(String reason) {
+        Counter.builder("memory.autodream.rejected").tag("reason", reason == null ? "UNKNOWN" : reason)
+                .description("autoDream derived writes dropped by validity checks")
+                .register(meters).increment();
+    }
+
+    /** An autoDream opportunity failed before a decision (model, timeout, or unreadable output) and will retry. */
+    public void autoDreamFailed(String reason) {
+        Counter.builder("memory.autodream.failures").tag("reason", reason == null ? "UNKNOWN" : reason)
+                .description("autoDream opportunities that failed before a decision")
+                .register(meters).increment();
+    }
+
     /** A judgement attempt failed (model / timeout / invalid JSON). */
     public void judgementFailed(String reason) {
         Counter.builder("memory.judgement.failures").tag("reason", reason == null ? "UNKNOWN" : reason)

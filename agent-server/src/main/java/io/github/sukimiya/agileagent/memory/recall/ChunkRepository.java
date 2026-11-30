@@ -196,6 +196,56 @@ public class ChunkRepository {
                 .all();
     }
 
+    /** A derived index note written by an autoDream opportunity. The chunk's original {@code content} is separate. */
+    public record DerivedNote(String id, String turnId, String conversationId, String note) {}
+
+    /**
+     * Live chunks whose derived note contains {@code term}. Used so a later recall can find the turn through the
+     * note without replacing the original chunk text.
+     */
+    public Flux<DerivedNote> derivedNotesContaining(MemoryScope scope, List<String> conversationIds, String term,
+            int limit) {
+        if (conversationIds.isEmpty() || term == null || term.isBlank() || limit <= 0) {
+            return Flux.empty();
+        }
+        var element = "%" + escapeLike(term) + "%";
+        return db.sql("SELECT c.id, c.turn_id, c.conversation_id, c.derived_note FROM memory_chunks c"
+                        + LIVE_SESSION.formatted("c")
+                        + " WHERE c.tenant_id = :tenantId AND c.subject = :subject AND c.conversation_id IN (:ids)"
+                        + " AND c.derived_note LIKE :element ESCAPE '!' ORDER BY c.to_sequence DESC LIMIT :limit")
+                .bind("tenantId", scope.tenantId()).bind("subject", scope.subject())
+                .bind("ids", List.copyOf(conversationIds)).bind("element", element).bind("limit", limit)
+                .map(row -> new DerivedNote(row.get("id", String.class), row.get("turn_id", String.class),
+                        row.get("conversation_id", String.class), row.get("derived_note", String.class)))
+                .all();
+    }
+
+    /** Derived notes of the given live turns, one concatenated note per turn. */
+    public Mono<java.util.Map<String, String>> derivedNotes(MemoryScope scope, List<String> turnIds) {
+        if (turnIds == null || turnIds.isEmpty()) {
+            return Mono.just(java.util.Map.of());
+        }
+        return db.sql("SELECT c.turn_id, c.derived_note FROM memory_chunks c" + LIVE_SESSION.formatted("c")
+                        + " WHERE c.tenant_id = :tenantId AND c.subject = :subject AND c.turn_id IN (:turns)"
+                        + " AND c.derived_note IS NOT NULL")
+                .bind("tenantId", scope.tenantId()).bind("subject", scope.subject())
+                .bind("turns", List.copyOf(turnIds))
+                .map(row -> java.util.Map.entry(row.get("turn_id", String.class),
+                        row.get("derived_note", String.class)))
+                .all()
+                .collectList()
+                .map(entries -> {
+                    var notes = new LinkedHashMap<String, String>();
+                    for (var entry : entries) {
+                        if (entry.getValue() == null || entry.getValue().isBlank()) {
+                            continue;
+                        }
+                        notes.merge(entry.getKey(), entry.getValue().strip(), (a, b) -> a + "\n" + b);
+                    }
+                    return notes;
+                });
+    }
+
     static ChunkRow chunk(io.r2dbc.spi.Readable row) {
         return new ChunkRow(row.get("id", String.class), row.get("turn_id", String.class),
                 row.get("conversation_id", String.class), number(row.get("from_sequence")),

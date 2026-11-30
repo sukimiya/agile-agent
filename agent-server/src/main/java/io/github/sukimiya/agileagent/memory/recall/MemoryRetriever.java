@@ -162,6 +162,10 @@ public class MemoryRetriever {
         Flux<Scored> recordText = fullText.records(scope, ids, terms, limit * 2)
                 .flatMap(hit -> trusted(hit.turnId(), hit.conversationId(), null, RECORD_FULLTEXT, terms, min,
                         hit.text(), null));
+        Flux<Scored> notes = Flux.fromIterable(terms).concatMap(term -> chunks
+                .derivedNotesContaining(scope, ids, term, limit)
+                .flatMap(note -> trusted(note.turnId(), note.conversationId(), note.id(), "DERIVED_NOTE", terms, min,
+                        note.note(), null)));
         int backfill = recall.getBackfillTurns();
         Mono<List<String>> unindexed = chunks.unindexedTurns(scope, current, backfill + 1).collectList();
         var others = ids.stream().filter(id -> !id.equals(current)).toList();
@@ -171,7 +175,7 @@ public class MemoryRetriever {
             var scanned = beyondBackfill ? gapTurns.subList(0, backfill) : gapTurns;
             Flux<Scored> gap = chunks.turnTexts(scope, List.of(current), scanned)
                     .flatMap(turn -> gapHit(turn, codes, terms, min));
-            return Flux.concat(exact, names, chunkText, recordText, gap).collectList()
+            return Flux.concat(exact, names, chunkText, recordText, notes, gap).collectList()
                     .flatMap(hits -> exclusions.excluded(scope, hits.stream().map(Scored::turnId).toList())
                             .map(excluded -> excluded.isEmpty() ? hits
                                     : hits.stream().filter(h -> !excluded.contains(h.turnId())).toList()))
@@ -256,16 +260,27 @@ public class MemoryRetriever {
         if (hits.isEmpty()) {
             return Mono.just(List.of());
         }
-        return chunks.recallTexts(scope, ids, hits.stream().map(Scored::turnId).toList())
+        var turnIds = hits.stream().map(Scored::turnId).toList();
+        return chunks.recallTexts(scope, ids, turnIds)
                 .collectMap(TurnText::turnId, Function.identity())
-                .map(turns -> hits.stream().filter(h -> turns.containsKey(h.turnId())).map(h -> {
-                    var turn = turns.get(h.turnId());
-                    return new RecallCandidate(turn.turnId(), h.chunkId(), turn.conversationId(),
-                            turn.fromSequence(), turn.toSequence(), turn.answer() == null
-                                    ? List.of(SourceType.USER_INPUT) : TURN_SOURCES,
-                            h.reason(), h.score(), !turn.conversationId().equals(current), turn.finishedAt(),
-                            turn.content(), h.excerpt());
-                }).toList());
+                .zipWith(chunks.derivedNotes(scope, turnIds))
+                .map(t -> {
+                    var turns = t.getT1();
+                    var notesByTurn = t.getT2();
+                    return hits.stream().filter(h -> turns.containsKey(h.turnId())).map(h -> {
+                        var turn = turns.get(h.turnId());
+                        String content = turn.content();
+                        String note = notesByTurn.get(turn.turnId());
+                        if (note != null && !note.isBlank()) {
+                            content = content + "\n整理注记：" + note.strip();
+                        }
+                        return new RecallCandidate(turn.turnId(), h.chunkId(), turn.conversationId(),
+                                turn.fromSequence(), turn.toSequence(), turn.answer() == null
+                                        ? List.of(SourceType.USER_INPUT) : TURN_SOURCES,
+                                h.reason(), h.score(), !turn.conversationId().equals(current), turn.finishedAt(),
+                                content, h.excerpt());
+                    }).toList();
+                });
     }
 
     private Mono<RecallResult> enrich(MemoryScope scope, String current, String query, RecallResult base) {

@@ -107,6 +107,31 @@ app:
       existing-max-items: 10
       existing-recent-items: 5
       existing-max-tokens: 1500   # estimated tokens; separate from max-source-tokens, usage counts toward quota
+    # Inventory overview is stored in full. max-tokens is not applied to that text or to the per-message selection.
+    # The selection budget is context-window × selection-window-share × the factor for deployment (remote|local).
+    profile:
+      max-tokens: 800
+      cache-ttl: 1h
+      max-relations: 10
+      selection-window-share: 0.05
+      deployment: remote
+      remote-selection-factor: 1.0
+      local-selection-factor: 1.0
+    # autoDream opportunity. Off by default. Not the daily token quota (consolidation.*) and not the reply path.
+    # When enabled, the existing idle scan enqueues one AUTODREAM job per idle period. Counts and token budgets
+    # bound that opportunity's input only.
+    autodream:
+      enabled: false
+      max-experiences: 8
+      max-experience-tokens: 8000
+      max-index-entries: 20
+      max-index-tokens: 2000
+      max-items: 20
+      max-item-tokens: 2000
+      max-overview-tokens: 4000
+      max-output-tokens: 2000
+      job-timeout: 120s
+      max-writes: 8
     # Tiered compression of stored original messages (M2b Task 9). Finished turns' message payloads and tool
     # arguments/results older than compress-after (by creation) are stored zstd-compressed at warm-level and
     # recompressed at cold-level after recompress-after; identical texts >= dedupe-min-bytes are stored once per

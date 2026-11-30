@@ -128,14 +128,26 @@ class ProfileServiceTest {
     }
 
     @Test
-    void profileRespectsLengthBudget() {
+    void profileStoresTheFullInventoryPastTheFormerTokenCap() {
         enableCross();
         props.getProfile().setMaxTokens(40);
-        for (int i = 0; i < 30; i++) {
-            saveUserItem("FACT", "事实条目编号" + i + "：" + "内容".repeat(20));
-        }
+        var fact = "事实".repeat(80);
+        saveUserItem("FACT", fact);
         var profile = profiles.rebuild(ALICE).block(WAIT);
-        assertThat(TokenEstimator.estimate(profile.content())).isLessThanOrEqualTo(40);
+        assertThat(profile.content()).contains(fact);
+        assertThat(TokenEstimator.estimate(profile.content())).isGreaterThan(40);
+    }
+
+    @Test
+    void rebuildDoesNotReplaceAnAuthoredOverview() {
+        enableCross();
+        saveUserItem("FACT", "仍然有效的事实");
+        props.getProfile().setMaxTokens(40);
+        var written = "模型写成的完整概要，里面有仍然有效的事实。" + "补充".repeat(80);
+        var stored = profiles.replaceOverview(ALICE, written).block(WAIT);
+        assertThat(TokenEstimator.estimate(stored.content())).isGreaterThan(40);
+        var again = profiles.rebuild(ALICE).block(WAIT);
+        assertThat(again.content()).isEqualTo(written.strip());
     }
 
     @Test

@@ -12,9 +12,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.github.sukimiya.agileagent.memory.MemoryModel.TurnStatus;
 import io.github.sukimiya.agileagent.memory.MemoryModel.TurnTicket;
+import io.github.sukimiya.agileagent.memory.MemoryProperties;
 import io.github.sukimiya.agileagent.memory.MemoryTestStack;
+import io.github.sukimiya.agileagent.memory.dream.OverviewSelection;
+import io.github.sukimiya.agileagent.memory.recall.MemoryRetriever;
+import io.github.sukimiya.agileagent.memory.recall.RecallEventRecorder;
+import io.github.sukimiya.agileagent.memory.recall.RecallResult;
 import io.github.sukimiya.agileagent.service.LlmClient;
 import io.github.sukimiya.agileagent.util.NonBlockingIds;
+import reactor.core.publisher.Mono;
 
 /**
  * Recent-window assembly against the real memory stack (H2): fixed parts first, then whole completed turns from
@@ -175,6 +181,49 @@ class ContextAssemblerTest {
         var ratio = stack.meters().find("memory.context.estimate.ratio").tag("purpose", "DIRECT_ANSWER").summary();
         assertThat(ratio.count()).isEqualTo(1);
         assertThat(ratio.totalAmount()).isEqualTo(2.0);
+    }
+
+    @Test
+    void perMessageOverviewIsASelectionAndDoesNotOverwriteTheInventory() {
+        var props = stack.props();
+        props.getProfile().setSelectionWindowShare(0.05);
+        props.getProfile().setDeployment(MemoryProperties.Profile.Deployment.REMOTE);
+        props.getProfile().setRemoteSelectionFactor(1.0);
+        props.getProfile().setLocalSelectionFactor(0.5);
+        var inventory = "工号是 W-5518，早先的号码已更正。\n" + "无关的库存句子。".repeat(80);
+        stack.sql("INSERT INTO user_memory_profiles (tenant_id, subject, content, version, built_through, authored,"
+                + " updated_at) VALUES (?, ?, ?, 3, 0, 1, CURRENT_TIMESTAMP(6))",
+                MemoryTestStack.ALICE.tenantId(), MemoryTestStack.ALICE.subject(), inventory);
+        var assembler = new ContextAssembler(stack.history(), new ContextBudget(props), stack.metrics(),
+                (MemoryRetriever) null, (RecallEventRecorder) null, props);
+        var ticket = currentTurn("工号是多少");
+        var window = new ModelWindow(2_000, 400);
+        var recalled = new RecallResult(List.of(), false, Duration.ZERO, inventory, 3L, List.of());
+        var context = assembler.assemble(ticket, ContextPurpose.DIRECT_ANSWER, window,
+                List.of(LlmClient.Message.system("p")), "工号是多少", List.of(), Mono.just(recalled)).block(WAIT);
+
+        var profile = context.messages().stream()
+                .filter(m -> m.content() != null && m.content().startsWith(ContextAssembler.PROFILE_HEADER))
+                .findFirst().orElseThrow();
+        int budget = OverviewSelection.budgetTokens(window.contextWindowTokens(), props.getProfile());
+        assertThat(profile.content()).contains("W-5518");
+        assertThat(TokenEstimator.estimate(profile.content())).isLessThanOrEqualTo(budget);
+        assertThat(TokenEstimator.estimate(inventory)).isGreaterThan(budget);
+        assertThat(recalled.profileContent()).isEqualTo(inventory);
+        assertThat(stack.rows("SELECT content FROM user_memory_profiles WHERE subject = ?",
+                MemoryTestStack.ALICE.subject()).getFirst().get("CONTENT")).isEqualTo(inventory);
+
+        props.getProfile().setDeployment(MemoryProperties.Profile.Deployment.LOCAL);
+        int localBudget = OverviewSelection.budgetTokens(window.contextWindowTokens(), props.getProfile());
+        assertThat(localBudget).isLessThan(budget);
+        var local = assembler.assemble(ticket, ContextPurpose.DIRECT_ANSWER, window,
+                List.of(LlmClient.Message.system("p")), "工号是多少", List.of(), Mono.just(recalled)).block(WAIT);
+        var localProfile = local.messages().stream()
+                .filter(m -> m.content() != null && m.content().startsWith(ContextAssembler.PROFILE_HEADER))
+                .findFirst().orElseThrow();
+        assertThat(TokenEstimator.estimate(localProfile.content())).isLessThanOrEqualTo(localBudget);
+        assertThat(stack.rows("SELECT content FROM user_memory_profiles WHERE subject = ?",
+                MemoryTestStack.ALICE.subject()).getFirst().get("CONTENT")).isEqualTo(inventory);
     }
 
     /** Stores tool messages between the turn's question and its answer (the answer moves up in sequence). */

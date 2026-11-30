@@ -28,8 +28,9 @@ import reactor.core.publisher.Mono;
  * completed messages after the record position. Each one gets a SUMMARIZE job with dedupe key
  * {@code summarize:<conversationId>:<last completed sequence>}: one job per idle period (D19); M2b judgement
  * shares this idle detection (no accumulate-4-turns trigger). At most {@code idle-scan-batch} conversations per
- * scan. Runs only with {@code app.memory.summary.enabled=true} (default off, D4) and pauses while the
- * single-instance guard reports a peer.
+ * scan. Runs when summary, judgement, or autoDream is enabled, and pauses while the single-instance guard
+ * reports a peer. autoDream ({@code app.memory.autodream.enabled}, default off) only enqueues an opportunity on
+ * this existing idle scan. It does not run inside the reply path, and it is not a separate scheduler.
  */
 @Component
 public class IdleConversationScanner implements SmartLifecycle {
@@ -60,14 +61,15 @@ public class IdleConversationScanner implements SmartLifecycle {
     }
 
     private record Idle(MemoryScope scope, String conversationId, long lastSequence, long turns,
-            long summarizedThrough, long judgedThrough) {}
+            long summarizedThrough, long judgedThrough, long dreamedThrough) {}
 
     /** One scan; emits how many jobs were newly enqueued. */
     public Mono<Integer> scan() {
         return Mono.defer(() -> {
             boolean summarize = props.getSummary().isEnabled();
             boolean judge = props.getJudgement().isEnabled();
-            if ((!summarize && !judge) || conflict.getAsBoolean()) {
+            boolean dream = props.getAutoDream().isEnabled();
+            if ((!summarize && !judge && !dream) || conflict.getAsBoolean()) {
                 return Mono.just(0);
             }
             long idleMicros = Math.max(1, props.getSummary().effectiveIdleCutoff().toNanos() / 1_000);
@@ -76,7 +78,8 @@ public class IdleConversationScanner implements SmartLifecycle {
             return db.sql("SELECT t.conversation_id AS c, t.tenant_id AS tenant_id, t.subject AS subject,"
                             + " MAX(m.sequence) AS last_seq, COUNT(DISTINCT t.id) AS turns,"
                             + " COALESCE(MAX(p.summarized_through_sequence), 0) AS summarized_through,"
-                            + " COALESCE(MAX(p.judged_through_sequence), 0) AS judged_through"
+                            + " COALESCE(MAX(p.judged_through_sequence), 0) AS judged_through,"
+                            + " COALESCE(MAX(p.dreamed_through_sequence), 0) AS dreamed_through"
                             + " FROM chat_turns t"
                             + " JOIN chat_messages m ON m.turn_id = t.id AND m.is_valid = 1"
                             + " JOIN sessions se ON se.id = t.conversation_id AND se.tenant_id = t.tenant_id"
@@ -90,6 +93,7 @@ public class IdleConversationScanner implements SmartLifecycle {
                             + " GROUP BY t.conversation_id, t.tenant_id, t.subject"
                             + " HAVING MAX(m.sequence) > COALESCE(MAX(p.summarized_through_sequence), 0)"
                             + " OR MAX(m.sequence) > COALESCE(MAX(p.judged_through_sequence), 0)"
+                            + (dream ? " OR MAX(m.sequence) > COALESCE(MAX(p.dreamed_through_sequence), 0)" : "")
                             + " ORDER BY MAX(t.finished_at) LIMIT :limit")
                     .bind("idleA", idleMicros).bind("idleB", idleMicros)
                     .bind("limit", props.getSummary().getIdleScanBatch())
@@ -97,7 +101,8 @@ public class IdleConversationScanner implements SmartLifecycle {
                             row.get("subject", String.class)), row.get("c", String.class),
                             SummaryRepository.number(row.get("last_seq")), SummaryRepository.number(row.get("turns")),
                             SummaryRepository.number(row.get("summarized_through")),
-                            SummaryRepository.number(row.get("judged_through"))))
+                            SummaryRepository.number(row.get("judged_through")),
+                            SummaryRepository.number(row.get("dreamed_through"))))
                     .all()
                     .collectList()
                     .flatMap(idle -> {
@@ -120,7 +125,15 @@ public class IdleConversationScanner implements SmartLifecycle {
                                                     io.github.sukimiya.agileagent.memory.judgement.JudgementJobHandler
                                                             .payload(c.lastSequence()))
                                             : Mono.just(false);
-                                    return sum.zipWith(jud, (a, b) -> (a ? 1 : 0) + (b ? 1 : 0));
+                                    Mono<Boolean> dreamed = dream && c.lastSequence() > c.dreamedThrough()
+                                            ? queue.enqueue(c.scope(), c.conversationId(), JobType.AUTODREAM,
+                                                    io.github.sukimiya.agileagent.memory.dream.AutoDreamJobHandler
+                                                            .dedupeKey(c.conversationId(), c.lastSequence()),
+                                                    io.github.sukimiya.agileagent.memory.dream.AutoDreamJobHandler
+                                                            .payload(c.lastSequence()))
+                                            : Mono.just(false);
+                                    return Mono.zip(sum, jud, dreamed).map(z -> (z.getT1() ? 1 : 0)
+                                            + (z.getT2() ? 1 : 0) + (z.getT3() ? 1 : 0));
                                 })
                                 .reduce(0, Integer::sum);
                     });
@@ -163,6 +176,7 @@ public class IdleConversationScanner implements SmartLifecycle {
     @Override
     public boolean isAutoStartup() {
         return props.isRecoveryEnabled()
-                && (props.getSummary().isEnabled() || props.getJudgement().isEnabled());
+                && (props.getSummary().isEnabled() || props.getJudgement().isEnabled()
+                        || props.getAutoDream().isEnabled());
     }
 }
