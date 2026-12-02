@@ -58,6 +58,10 @@ public class MemoryProperties {
 
     public Judgement getJudgement() { return judgement; }
 
+    private final AutoDream autoDream = new AutoDream();
+
+    public AutoDream getAutoDream() { return autoDream; }
+
     private final Purge purge = new Purge();
 
     public Purge getPurge() { return purge; }
@@ -298,14 +302,35 @@ public class MemoryProperties {
 
     public Profile getProfile() { return profile; }
 
-    /** {@code app.memory.profile.*}: user memory profile snapshot (M2b Task 4, D14). */
+    /** {@code app.memory.profile.*}: user memory profile snapshot (M2b Task 4). */
     public static class Profile {
-        /** Max estimated tokens of the rebuilt profile text (D14). */
+        /**
+         * Kept so existing configuration still binds. It is not applied to the stored inventory overview and not
+         * applied to the per-message selection. The stored overview stays the full text; selection size is
+         * {@code selection-window-share} of the configured context window, times the deployment factor.
+         */
         private int maxTokens = 800;
         /** Redis snapshot TTL (idle refresh on hit). */
         private java.time.Duration cacheTtl = java.time.Duration.ofHours(1);
         /** Max one-hop relations injected with a recall. */
         private int maxRelations = 10;
+        /**
+         * Fraction of the configured context window used as the per-message overview selection budget.
+         * A configuration choice, not a measured ratio.
+         */
+        private double selectionWindowShare = 0.05;
+        /** Which deployment factor scales the per-message overview selection. */
+        private Deployment deployment = Deployment.REMOTE;
+        /** Multiplier on the selection budget when {@link #deployment} is {@link Deployment#REMOTE}. */
+        private double remoteSelectionFactor = 1.0;
+        /** Multiplier on the selection budget when {@link #deployment} is {@link Deployment#LOCAL}. */
+        private double localSelectionFactor = 1.0;
+
+        /** Where the answering model runs, for scaling the per-message overview selection. */
+        public enum Deployment {
+            REMOTE,
+            LOCAL
+        }
 
         public int getMaxTokens() { return maxTokens; }
         public void setMaxTokens(int v) {
@@ -313,6 +338,39 @@ public class MemoryProperties {
                 throw new IllegalArgumentException("app.memory.profile.max-tokens must be > 0");
             }
             this.maxTokens = v;
+        }
+        public double getSelectionWindowShare() { return selectionWindowShare; }
+        public void setSelectionWindowShare(double v) {
+            if (!(v > 0 && v <= 1)) {
+                throw new IllegalArgumentException("app.memory.profile.selection-window-share must be in (0, 1]");
+            }
+            this.selectionWindowShare = v;
+        }
+        public Deployment getDeployment() { return deployment; }
+        public void setDeployment(Deployment v) {
+            if (v == null) {
+                throw new IllegalArgumentException("app.memory.profile.deployment must be remote or local");
+            }
+            this.deployment = v;
+        }
+        public double getRemoteSelectionFactor() { return remoteSelectionFactor; }
+        public void setRemoteSelectionFactor(double v) {
+            this.remoteSelectionFactor = positiveFactor("remote-selection-factor", v);
+        }
+        public double getLocalSelectionFactor() { return localSelectionFactor; }
+        public void setLocalSelectionFactor(double v) {
+            this.localSelectionFactor = positiveFactor("local-selection-factor", v);
+        }
+        /** The deployment factor that scales the per-message overview selection. */
+        public double selectionFactor() {
+            return deployment == Deployment.LOCAL ? localSelectionFactor : remoteSelectionFactor;
+        }
+
+        private static double positiveFactor(String name, double v) {
+            if (!(v > 0)) {
+                throw new IllegalArgumentException("app.memory.profile." + name + " must be > 0");
+            }
+            return v;
         }
         public java.time.Duration getCacheTtl() { return cacheTtl; }
         public void setCacheTtl(java.time.Duration v) {
@@ -410,8 +468,77 @@ public class MemoryProperties {
     }
 
     /**
+     * {@code app.memory.autodream.*}: one background consolidation opportunity. Off by default. This is not the
+     * daily token quota ({@link Consolidation}) and not a fixed schedule; when enabled, the existing idle scan
+     * may enqueue one opportunity per idle period. Counts and token budgets bound that opportunity's input.
+     */
+    public static class AutoDream {
+        /** Off: no handler and the idle scan does not enqueue {@code AUTODREAM}. */
+        private boolean enabled;
+        /** Newest live messages included as experiences. */
+        private int maxExperiences = 8;
+        /** Estimated-token budget of those experiences in the opportunity input. */
+        private int maxExperienceTokens = 8_000;
+        /** Derived index rows included. */
+        private int maxIndexEntries = 20;
+        /** Estimated-token budget of the index section. */
+        private int maxIndexTokens = 2_000;
+        /** L1 items included. */
+        private int maxItems = 20;
+        /** Estimated-token budget of the L1 section. */
+        private int maxItemTokens = 2_000;
+        /**
+         * Estimated-token budget of the inventory overview shown in the opportunity input. The stored overview
+         * is not cut to this value.
+         */
+        private int maxOverviewTokens = 4_000;
+        /** {@code max_tokens} of the opportunity call. */
+        private int maxOutputTokens = 2_000;
+        /** Upper bound of one opportunity model call. */
+        private java.time.Duration jobTimeout = java.time.Duration.ofSeconds(120);
+        /** Derived writes accepted from one decision; further writes are dropped and the opportunity still completes. */
+        private int maxWrites = 8;
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean v) { this.enabled = v; }
+        public int getMaxExperiences() { return maxExperiences; }
+        public void setMaxExperiences(int v) { this.maxExperiences = positive("max-experiences", v); }
+        public int getMaxExperienceTokens() { return maxExperienceTokens; }
+        public void setMaxExperienceTokens(int v) { this.maxExperienceTokens = positive("max-experience-tokens", v); }
+        public int getMaxIndexEntries() { return maxIndexEntries; }
+        public void setMaxIndexEntries(int v) { this.maxIndexEntries = positive("max-index-entries", v); }
+        public int getMaxIndexTokens() { return maxIndexTokens; }
+        public void setMaxIndexTokens(int v) { this.maxIndexTokens = positive("max-index-tokens", v); }
+        public int getMaxItems() { return maxItems; }
+        public void setMaxItems(int v) { this.maxItems = positive("max-items", v); }
+        public int getMaxItemTokens() { return maxItemTokens; }
+        public void setMaxItemTokens(int v) { this.maxItemTokens = positive("max-item-tokens", v); }
+        public int getMaxOverviewTokens() { return maxOverviewTokens; }
+        public void setMaxOverviewTokens(int v) { this.maxOverviewTokens = positive("max-overview-tokens", v); }
+        public int getMaxOutputTokens() { return maxOutputTokens; }
+        public void setMaxOutputTokens(int v) { this.maxOutputTokens = positive("max-output-tokens", v); }
+        public java.time.Duration getJobTimeout() { return jobTimeout; }
+        public void setJobTimeout(java.time.Duration v) {
+            if (v == null || v.isNegative() || v.isZero()) {
+                throw new IllegalArgumentException("app.memory.autodream.job-timeout must be positive");
+            }
+            this.jobTimeout = v;
+        }
+        public int getMaxWrites() { return maxWrites; }
+        public void setMaxWrites(int v) { this.maxWrites = positive("max-writes", v); }
+
+        private static int positive(String name, int v) {
+            if (v <= 0) {
+                throw new IllegalArgumentException("app.memory.autodream." + name + " must be > 0");
+            }
+            return v;
+        }
+    }
+
+    /**
      * {@code app.memory.consolidation.*}: per-tenant daily token budget and concurrency for background LLM
-     * jobs (SUMMARIZE / JUDGE_MEMORY / REBUILD_PROFILE / REPLAY_RULES). D11=A.
+     * jobs (SUMMARIZE / JUDGE_MEMORY / REBUILD_PROFILE / REPLAY_RULES / AUTODREAM). This quota is not autoDream.
+     * D11=A.
      */
     public static class Consolidation {
         /**

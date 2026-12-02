@@ -191,4 +191,29 @@ class IdleConversationScannerTest {
         age(conversation, 2);
         assertThat(scan()).isEqualTo(1);
     }
+
+    @Test
+    void autodreamHookEnqueuesOnlyWhenEnabledAndNotOnTheReplyPath() {
+        completedTurn(conversation, "问题一");
+        age(conversation, 60);
+
+        var off = new MemoryProperties();
+        var quiet = new IdleConversationScanner(stack.fixture().databaseClient(),
+                new MemoryJobQueue(stack.fixture().databaseClient()), off, stack.metrics(), () -> false);
+        assertThat(off.getAutoDream().isEnabled()).isFalse();
+        assertThat(quiet.scan().block(WAIT)).isZero();
+
+        var on = new MemoryProperties();
+        on.getAutoDream().setEnabled(true);
+        var hooked = new IdleConversationScanner(stack.fixture().databaseClient(),
+                new MemoryJobQueue(stack.fixture().databaseClient()), on, stack.metrics(), () -> false);
+        assertThat(hooked.isAutoStartup()).isTrue();
+        long last = lastSequence(conversation);
+        assertThat(hooked.scan().block(WAIT)).isEqualTo(1);
+        assertThat(stack.rows("SELECT job_type, dedupe_key FROM memory_jobs WHERE job_type = 'AUTODREAM'"))
+                .singleElement()
+                .satisfies(job -> assertThat(String.valueOf(job.get("DEDUPE_KEY")))
+                        .isEqualTo("autodream:" + conversation + ":" + last));
+        assertThat(hooked.scan().block(WAIT)).isZero();
+    }
 }

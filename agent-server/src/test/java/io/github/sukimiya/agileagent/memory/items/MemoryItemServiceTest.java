@@ -254,4 +254,33 @@ class MemoryItemServiceTest {
         assertThatThrownBy(() -> service.decrementRecallCount(ALICE, "missing", 1, "alice").block(WAIT))
                 .satisfies(e -> assertThat(code(e)).isEqualTo(ErrorCode.MEMORY_ITEM_NOT_FOUND));
     }
+
+    @Test
+    void forgetAndDeleteApplyImmediatelyToConsolidationProducts() {
+        var kept = save(ALICE, "希望回答使用中文");
+        var gone = save(ALICE, "工号是W-5518");
+        var overview = "希望回答使用中文\n工号是W-5518\n这是模型写成的其余概要，不应被截成另一份。";
+        profiles.replaceOverview(ALICE, overview).block(WAIT);
+        fixture.jdbc().update("INSERT INTO memory_chunks (id, tenant_id, subject, conversation_id, turn_id,"
+                + " from_sequence, to_sequence, content, source_types, derived_note, created_at)"
+                + " VALUES ('chunk-forget', ?, ?, 'c-forget', 'turn-forget', 1, 1, ?, 'USER_INPUT', ?,"
+                + " CURRENT_TIMESTAMP(6))",
+                ALICE.tenantId(), ALICE.subject(), "用户：原文保持不变", "工号是W-5518的注记");
+
+        service.forget(ALICE, List.of(gone.id()), "alice", "FORGET").block(WAIT);
+
+        var afterForget = profiles.storedOverview(ALICE).block(WAIT);
+        assertThat(afterForget).contains("希望回答使用中文").contains("这是模型写成的其余概要")
+                .doesNotContain("工号是W-5518");
+        assertThat(items.findById(ALICE, gone.id()).block(WAIT).orElseThrow().status()).isEqualTo(ItemStatus.FORGOTTEN);
+        assertThat(fixture.jdbc().queryForObject("SELECT content FROM memory_chunks WHERE id = 'chunk-forget'",
+                String.class)).isEqualTo("用户：原文保持不变");
+        assertThat(fixture.jdbc().queryForObject("SELECT derived_note FROM memory_chunks WHERE id = 'chunk-forget'",
+                String.class)).isNull();
+
+        service.delete(ALICE, kept.id()).block(WAIT);
+        var afterDelete = profiles.storedOverview(ALICE).block(WAIT);
+        assertThat(afterDelete).doesNotContain("希望回答使用中文").contains("这是模型写成的其余概要");
+        assertThat(items.findById(ALICE, kept.id()).block(WAIT).orElseThrow().status()).isEqualTo(ItemStatus.DELETED);
+    }
 }

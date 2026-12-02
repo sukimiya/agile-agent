@@ -41,7 +41,7 @@ public class ConsolidationQuota {
     /** LLM-backed consolidation job types that consume the daily token budget. */
     public static boolean isLlmJob(JobType type) {
         return type == JobType.SUMMARIZE || type == JobType.JUDGE_MEMORY || type == JobType.REBUILD_PROFILE
-                || type == JobType.REPLAY_RULES;
+                || type == JobType.REPLAY_RULES || type == JobType.AUTODREAM;
     }
 
     /**

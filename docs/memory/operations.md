@@ -13,7 +13,7 @@
 
 - **软删除原则（2026-10-27 用户确定）：** 会话、执行、消息等数据删除后仍保留在数据库中、可以查询；删除只把 `is_valid` 置 0（V13 迁移为相关表增加该列），所有正常读取、Recall、提示词和用户 API 都排除 `is_valid = 0` 的数据，所以已删除的内容不会再到达模型或用户接口。
 - `DELETE /api/conversations/{id}` 在一个事务内：`sessions.is_valid = 0` 并写 `deleted_at`（标题保留）、使执行权失效、删除该会话尚未执行（PENDING）的 `INDEX_CHUNKS` 任务（任务记录不是会话数据）、把来自该会话的条目来源置为无效、把失去全部有效来源的条目和该会话的会话级条目置为 INACTIVE 并写 `source_deleted_at`（不再被召回，成为清除候选），并在 `memory_jobs` 登记 `CONVERSATION_CLEANUP` 任务（`dedupe_key` 为 `cleanup:<conversationId>`）。后台处理器由 `MemoryMaintenance` 注册给 `MemoryJobWorker`，在启动时以及此后每隔 `app.memory.cleanup-scan-interval`（默认 30 秒）扫描一次；`app.memory.recovery-enabled=false` 时与恢复扫描一起关闭。
-- 清理任务内容（全部是 `UPDATE ... SET is_valid = 0`，不删除行）：`chat_messages`、`chat_tool_events`、`chat_turns`、`memory_chunks`、`memory_summaries`、`memory_recall_events`；Redis 中该会话的缓存条目替换为删除标记；已有的用户概要快照按剩余条目重写。`memory_index_progress` 保持不变；附件目录 `${app.upload.dir}/{conversationId}/` **不随会话删除而删除**（用户 2026-10-27 确认保持该行为；下载按会话归属判定，已删除会话一律 404；附件仍受 `app.upload.ttl-hours` 的临时清理约束）。清理前会再次确认该会话已标记删除。
+- 清理任务内容（全部是 `UPDATE ... SET is_valid = 0`，不删除行）：`chat_messages`、`chat_tool_events`、`chat_turns`、`memory_chunks`、`memory_summaries`、`memory_recall_events`；Redis 中该会话的缓存条目替换为删除标记；已有的用户概要按当前规则更新（机械概要按剩余 ACTIVE 用户级条目整篇重写，模型写过的概要去掉仍含已遗忘或已删除条目正文的行）。`memory_index_progress` 保持不变；附件目录 `${app.upload.dir}/{conversationId}/` **不随会话删除而删除**（用户 2026-10-27 确认保持该行为；下载按会话归属判定，已删除会话一律 404；附件仍受 `app.upload.ttl-hours` 的临时清理约束）。清理前会再次确认该会话已标记删除。
 - 失败重试：失败的任务回到 PENDING，退避时间从 30 秒开始指数增长，上限 30 分钟，不限次数。`last_error` 只记录异常类型，不保存消息或路径，原始异常只写服务端日志（`memory.job failed ... type=CONVERSATION_CLEANUP`）。进程在清理中途退出时，任务停留在 RUNNING，5 分钟租约到期后会被重新领取。
 - 排查：`SELECT status, attempts, last_error, available_at FROM memory_jobs WHERE job_type = 'CONVERSATION_CLEANUP' AND status <> 'DONE'`。长期 PENDING 且 attempts 持续增长，通常是数据库或 Redis 不可用。
 - 实例冲突（`memory.instance.conflict` = 1）期间不领取任何后台任务（包括清理），冲突解除后继续；任务和尝试次数不受影响。
@@ -142,17 +142,47 @@
 - 指标：`memory.context.history.truncated{purpose}` 是丢掉了旧轮次的模型调用次数；`memory.context.estimate.ratio{purpose}` 是服务商返回的 `prompt_tokens` 除以同一次调用的原始估算（未乘系数）。比值持续高于 `estimate-factor` 说明系数偏小，调用可能超出窗口。
 - `memory.history.injected.*` 从 M2a 起只统计最终回答调用（直接回答或汇总）实际带上的历史，每轮一次。
 
-## 用户记忆概要（M2b Task 4）
+## 用户记忆概要（M2b Task 4，库存全文与每条消息的选择）
 
 配置前缀 `app.memory.profile.*`：
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `max-tokens` | `800` | 重建概要的估算 Token 上限（D14） |
+| `max-tokens` | `800` | 仍可绑定，**不再裁剪库存概要，也不限制每条消息的选择**。原先的 D14 上限与「库存保持全文」冲突，已停止使用 |
 | `cache-ttl` | `1h` | Redis 概要快照 TTL；命中时刷新；版本变化立即失效 |
 | `max-relations` | `10` | 召回时注入的一跳关系上限 |
+| `selection-window-share` | `0.05` | 每条消息引用概要时的选择预算占配置上下文窗口的比例，取值 (0, 1]。这是配置，不是测出来的比例 |
+| `deployment` | `remote` | `remote` 或 `local`，决定用下面哪一个系数 |
+| `remote-selection-factor` | `1.0` | `deployment=remote` 时乘在选择预算上，必须 > 0 |
+| `local-selection-factor` | `1.0` | `deployment=local` 时乘在选择预算上，必须 > 0 |
 
-跨会话开关关闭时不读不写用户级概要；开启后由 `REBUILD_PROFILE` 任务从 ACTIVE 用户级条目增量重建（不自动扫描既往会话）。
+选择预算是 `上下文窗口 × selection-window-share × 当前部署的系数`，再限制在这条消息固定部分之外剩下的输入预算里。选中的文字只放进这一条消息，不写回 `user_memory_profiles`。
+
+库存概要保存全文。条目重建（`REBUILD_PROFILE`）把 ACTIVE 用户级条目渲染成完整分段文本，不再按 800 Token 截断。模型在 autoDream 里写下的概要标为 `authored`，之后的条目重建不会用渲染结果覆盖它。跨会话开关关闭时不读取用户级概要；开启后由 `REBUILD_PROFILE` 从已有用户级条目重建（不自动扫描既往会话）。没有模型写过的概要时才这样做。
+
+用户遗忘或删除条目时：机械概要按剩余 ACTIVE 用户级条目整篇重写；模型写过的概要只去掉仍含该条目正文的行，其余保留。含该正文的索引注记一并清除。
+
+## autoDream 机会（默认关闭，不是每日额度）
+
+`app.memory.consolidation.*` 仍只是后台模型任务的每日 Token 额度与并发。autoDream 是另一组开关 `app.memory.autodream.*`，默认关闭。打开后，闲置扫描（与轮次记录、记忆判断同一扫描）会为闲置会话登记 `AUTODREAM`。任务占用上面的每日额度。关闭时不登记、不注册处理器，已有任务保持未领取。
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `enabled` | `false` | 是否在闲置扫描中登记机会，并注册处理器 |
+| `max-experiences` | `8` | 机会里包含的最新有效消息条数 |
+| `max-experience-tokens` | `8000` | 这些经历在机会输入中的估算 Token 上限 |
+| `max-index-entries` | `20` | 带入的派生索引行数 |
+| `max-index-tokens` | `2000` | 索引段的估算 Token 上限 |
+| `max-items` | `20` | 带入的 L1 条目数，以及已遗忘/已删除条目的 id 条数 |
+| `max-item-tokens` | `2000` | L1 段的估算 Token 上限 |
+| `max-overview-tokens` | `4000` | **只限制机会输入里展示的概要**。库存全文不按此截断；输入被截断时会说明省略 `overview` 不会改写库存 |
+| `max-output-tokens` | `2000` | 这次模型调用的 `max_tokens` |
+| `job-timeout` | `120s` | 单次调用上限 |
+| `max-writes` | `8` | 一次决定里接受的派生写入数，多出来的丢掉，机会仍完成 |
+
+模型输出 `{"decision":"NO_CHANGE"}` 时任务完成，不增加失败重试。`WRITE` 只能写派生索引注记（`memory_chunks.derived_note`，不改 `content`）、L1 条目和库存概要全文。工具结果、网页、摘要不能成为 `USER_STATED`。不能恢复已删除原文或已遗忘/已删除条目。进度在 `memory_index_progress.dreamed_through_sequence`。
+
+指标：`memory.autodream.completed{decision}`、`memory.autodream.rejected{reason}`、`memory.autodream.failures{reason}`。
 
 ## 轮次记忆记录（M2a Task 4，默认关闭）
 
@@ -198,7 +228,7 @@
 
 - 配置 `app.memory.judgement.*`：`enabled`（默认 `false`）、`max-source-tokens`（默认 12000）、`max-output-tokens`（默认 1200）、`job-timeout`（默认 120s）。
 - 已有条目（2026-10-30）：每轮判断前重新读取相关已有条目一并发给模型，使更正能以 UPDATE / SUPERSEDE 取代旧条目。相关 = 本会话最近写入的有效条目（不看字面是否匹配；跨会话开关打开时为来源消息在本会话中的用户级条目）与按本轮编号、关键词匹配到的条目的并集，范围与召回相同（开关开：用户级；关：本会话的会话级），只含 ACTIVE（未过期）、CANDIDATE、CONFLICT；按衰减后的分数排序、去重；字段为 id、revision、itemType、content、assertion、status。配置（`application.yml`）：`existing-max-items`（总条数，默认 10，0 表示不带）、`existing-recent-items`（其中本会话最近条目，默认 5）、`existing-max-tokens`（估算 Token 上限，默认 1500，超出时先去掉排名靠后的条目；不占用 `max-source-tokens`，实际用量照常计入租户每日额度）。三者只接受非负数，且 `existing-recent-items` 不得大于 `existing-max-items`，否则启动失败。
-- 触发：与轮次记录共用 `IdleConversationScanner`（D19）；启用 judgement 或 summary 任一即可扫描；去重键 `judge:<conversationId>:<lastSeq>`。
+- 触发：与轮次记录共用 `IdleConversationScanner`（D19）；启用 judgement、summary 或 autoDream 任一即可扫描；去重键 `judge:<conversationId>:<lastSeq>`。autoDream 的登记见下文，默认关闭。
 - 进度：`memory_index_progress.judged_through_sequence`（V12）。
 - 跨会话开关关闭时只写 `conversation_id` 非空的会话级条目。
 - 删除会话：事务内移除该会话来源；无剩余来源的条目标为 `INACTIVE`；物理清理删除会话级条目。
@@ -206,9 +236,9 @@
 
 ## 整理 Token 额度（M2b Task 2，D11=A）
 
-后台 LLM 整理任务（`SUMMARIZE`、`JUDGE_MEMORY`、`REBUILD_PROFILE`、`REPLAY_RULES`）受每租户每日 Token 上限约束。
+后台 LLM 任务（`SUMMARIZE`、`JUDGE_MEMORY`、`REBUILD_PROFILE`、`REPLAY_RULES`、`AUTODREAM`）受每租户每日 Token 上限约束。这份额度不是 autoDream 本身。
 
-- 配置 `app.memory.consolidation.*`：`enabled`（默认 `false`：只控制 `memory.consolidation.backlog` 与 `memory.feature.enabled{feature=consolidation}` 是否注册；**额度强制始终生效**）、`daily-token-limit`（默认 `200000`）、`max-concurrent-per-tenant`（默认 `1`，本实例进程内）、`reserve-tokens`（默认 `12800`：领取任务时的预留估算，结束后按实际用量结算）。
+- 配置 `app.memory.consolidation.*`：`enabled`（默认 `false`：只控制 `memory.consolidation.backlog` 与 `memory.feature.enabled{feature=consolidation}` 是否注册；**额度强制始终生效**）、`daily-token-limit`（默认 `200000`）、`max-concurrent-per-tenant`（默认 `1`，本实例进程内）、`reserve-tokens`（默认 `12800`：领取任务时的预留估算，结束后按实际用量结算）。这组键不是 autoDream。`AUTODREAM` 与 `SUMMARIZE`、`JUDGE_MEMORY`、`REBUILD_PROFILE`、`REPLAY_RULES` 一样占用这份额度。
 - 租户覆盖：表 `memory_tenant_quotas(tenant_id, daily_token_limit, updated_at)`，缺行则用全局默认；仅管理员写入（本任务不提供 API）。
 - 日期边界：用量记在 `memory_token_usage.usage_date = CURRENT_DATE`，以**数据库会话时区**为准（MySQL IT 使用 UTC）。跨日以库钟为准，不按应用 JVM 时区切日。
 - 超限：任务保持 `PENDING`，`available_at` 推到次日 0 点（`TIMESTAMPADD(DAY, 1, CAST(CURRENT_DATE AS DATETIME(6)))`），**不丢弃、不增加 attempts**；指标 `memory.consolidation.quota.postponed`。

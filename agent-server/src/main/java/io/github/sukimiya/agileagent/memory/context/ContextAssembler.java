@@ -18,6 +18,7 @@ import io.github.sukimiya.agileagent.memory.MemoryMetrics;
 import io.github.sukimiya.agileagent.memory.MemoryModel.TurnTicket;
 import io.github.sukimiya.agileagent.memory.MemoryProperties;
 import io.github.sukimiya.agileagent.memory.SourceType;
+import io.github.sukimiya.agileagent.memory.dream.OverviewSelection;
 import io.github.sukimiya.agileagent.memory.recall.MemoryRetriever;
 import io.github.sukimiya.agileagent.memory.recall.RecallCandidate;
 import io.github.sukimiya.agileagent.memory.recall.RecallEventRecorder;
@@ -57,10 +58,11 @@ public class ContextAssembler {
     private final MemoryMetrics metrics;
     private final MemoryRetriever retriever;
     private final RecallEventRecorder recallEvents;
+    private final MemoryProperties props;
 
     /** Without recall (Task 2/3 behaviour). */
     public ContextAssembler(ConversationHistory history, ContextBudget budget, MemoryMetrics metrics) {
-        this(history, budget, metrics, (MemoryRetriever) null);
+        this(history, budget, metrics, (MemoryRetriever) null, null, new MemoryProperties());
     }
 
     /**
@@ -69,24 +71,35 @@ public class ContextAssembler {
      */
     @Autowired
     public ContextAssembler(ConversationHistory history, ContextBudget budget, MemoryMetrics metrics,
-            ObjectProvider<MemoryRetriever> retriever, ObjectProvider<RecallEventRecorder> recallEvents) {
-        this(history, budget, metrics, retriever.getIfAvailable(), recallEvents.getIfAvailable());
+            ObjectProvider<MemoryRetriever> retriever, ObjectProvider<RecallEventRecorder> recallEvents,
+            ObjectProvider<MemoryProperties> props) {
+        this(history, budget, metrics, retriever.getIfAvailable(), recallEvents.getIfAvailable(),
+                props.getIfAvailable());
     }
 
     /** {@code retriever} null: no recall. */
     public ContextAssembler(ConversationHistory history, ContextBudget budget, MemoryMetrics metrics,
             MemoryRetriever retriever) {
-        this(history, budget, metrics, retriever, null);
+        this(history, budget, metrics, retriever, null, new MemoryProperties());
     }
 
     /** {@code recallEvents} null: answers are not explained. */
     public ContextAssembler(ConversationHistory history, ContextBudget budget, MemoryMetrics metrics,
             MemoryRetriever retriever, RecallEventRecorder recallEvents) {
+        this(history, budget, metrics, retriever, recallEvents, new MemoryProperties());
+    }
+
+    /**
+     * {@code props} supplies the per-message overview selection. The stored inventory is not modified here.
+     */
+    public ContextAssembler(ConversationHistory history, ContextBudget budget, MemoryMetrics metrics,
+            MemoryRetriever retriever, RecallEventRecorder recallEvents, MemoryProperties props) {
         this.history = history;
         this.budget = budget;
         this.metrics = metrics;
         this.retriever = retriever;
         this.recallEvents = recallEvents;
+        this.props = props == null ? new MemoryProperties() : props;
     }
 
     /** No budget at all (M1 behaviour), for wiring without memory properties. */
@@ -182,7 +195,10 @@ public class ContextAssembler {
             List<HistoryTurn> turns, RecallResult recalled) {
         var available = budget.availableInput(window);
         long fixedRaw = TokenEstimator.estimate(fixed);
-        var kept = fit(turns, fixedRaw, available);
+        LlmClient.Message profileMsg = profileMessage(recalled, userMessage, window, fixedRaw, available);
+        LlmClient.Message relationMsg = relationMessage(recalled);
+        long extraRaw = rawOf(profileMsg) + rawOf(relationMsg);
+        var kept = fit(turns, fixedRaw + extraRaw, available);
         LlmClient.Message reference = null;
         var referenced = new ArrayList<RecallCandidate>();
         if (!recalled.items().isEmpty() && retriever != null) {
@@ -192,18 +208,16 @@ public class ContextAssembler {
                 int cap = (int) Math.floor(budget.historyBudget(window, fixed) * retriever.budgetShare());
                 reference = reference(outside, cap, retriever.maxItems(), referenced);
                 if (reference != null) {
-                    kept = fit(turns, fixedRaw + TokenEstimator.estimate(List.of(reference)), available);
+                    kept = fit(turns, fixedRaw + extraRaw + TokenEstimator.estimate(List.of(reference)), available);
                 }
             }
         }
         var injected = kept.stream().flatMap(t -> t.messages().stream()).toList();
         var historyMessages = injected.stream().map(HistoryMessage::message).toList();
         var messages = new ArrayList<LlmClient.Message>(fixedPrefix);
-        LlmClient.Message profileMsg = profileMessage(recalled);
         if (profileMsg != null) {
             messages.add(profileMsg);
         }
-        LlmClient.Message relationMsg = relationMessage(recalled);
         if (relationMsg != null) {
             messages.add(relationMsg);
         }
@@ -333,11 +347,37 @@ public class ContextAssembler {
         return events;
     }
 
-    private static LlmClient.Message profileMessage(RecallResult recalled) {
+    private static long rawOf(LlmClient.Message message) {
+        return message == null ? 0 : TokenEstimator.estimate(List.of(message));
+    }
+
+    /**
+     * A selection from the stored overview for this message. The selection budget scales with the configured
+     * context window and the deployment factor, and is also limited to the room left by the fixed parts so the
+     * reply path still fits. The stored overview is not written.
+     */
+    private LlmClient.Message profileMessage(RecallResult recalled, String userMessage, ModelWindow window,
+            long fixedRaw, int available) {
         if (recalled == null || recalled.profileContent() == null || recalled.profileContent().isBlank()) {
             return null;
         }
-        return LlmClient.Message.user(PROFILE_HEADER + "\n" + recalled.profileContent().strip());
+        int scaled = OverviewSelection.budgetTokens(window.contextWindowTokens(), props.getProfile());
+        int rawRoom = scaled;
+        if (budget.enabled()) {
+            int roomBudgeted = Math.max(0, available - budget.scale(fixedRaw));
+            int rawFromRoom = (int) Math.floor(roomBudgeted / props.getContext().getEstimateFactor());
+            rawRoom = Math.min(scaled, Math.max(0, rawFromRoom));
+        }
+        int header = (int) TokenEstimator.estimate(PROFILE_HEADER + "\n");
+        int bodyBudget = rawRoom - header;
+        if (bodyBudget < 1) {
+            return null;
+        }
+        String selected = OverviewSelection.select(recalled.profileContent(), userMessage, bodyBudget);
+        if (selected.isBlank()) {
+            return null;
+        }
+        return LlmClient.Message.user(PROFILE_HEADER + "\n" + selected);
     }
 
     private static LlmClient.Message relationMessage(RecallResult recalled) {

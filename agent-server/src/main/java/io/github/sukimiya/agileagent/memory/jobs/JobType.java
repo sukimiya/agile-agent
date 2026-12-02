@@ -17,5 +17,10 @@ public enum JobType {
     /** Replay judgement under a new Rules version (M2b, D13). */
     REPLAY_RULES,
     /** Tier and compress stored original text of one conversation (M2b Task 9). */
-    COMPRESS_MESSAGES
+    COMPRESS_MESSAGES,
+    /**
+     * One autoDream opportunity (config-gated, off the reply path): the model may write derived index notes,
+     * L1 items, and the inventory overview, or decide to change nothing.
+     */
+    AUTODREAM
 }
