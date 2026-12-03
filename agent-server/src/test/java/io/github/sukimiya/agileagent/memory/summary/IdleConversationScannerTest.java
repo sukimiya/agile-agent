@@ -39,8 +39,11 @@ class IdleConversationScannerTest {
 
     @BeforeEach
     void setUp() {
-        stack = MemoryTestStack.create(newFixture(), p -> p.getSummary().setEnabled(true), t -> t,
-                MemoryTestStack.testRedis());
+        stack = MemoryTestStack.create(newFixture(), p -> {
+            p.getSummary().setEnabled(true);
+            // These cases count SUMMARIZE only. The opportunity switch defaults on; turn it off here.
+            p.getAutoDream().setEnabled(false);
+        }, t -> t, MemoryTestStack.testRedis());
         conversation = MemoryTestStack.newConversationId();
         scanner = new IdleConversationScanner(stack.fixture().databaseClient(),
                 new MemoryJobQueue(stack.fixture().databaseClient()), stack.props(), stack.metrics(), conflict::get);
@@ -153,9 +156,11 @@ class IdleConversationScannerTest {
         conflict.set(false);
 
         var off = new MemoryProperties();
+        off.getAutoDream().setEnabled(false);
         var disabled = new IdleConversationScanner(stack.fixture().databaseClient(),
                 new MemoryJobQueue(stack.fixture().databaseClient()), off, stack.metrics(), () -> false);
         assertThat(off.getSummary().isEnabled()).isFalse();
+        assertThat(off.getAutoDream().isEnabled()).isFalse();
         assertThat(disabled.isAutoStartup()).isFalse();
         assertThat(disabled.scan().block(WAIT)).isZero();
         assertThat(jobs()).isEmpty();
@@ -193,20 +198,25 @@ class IdleConversationScannerTest {
     }
 
     @Test
-    void autodreamHookEnqueuesOnlyWhenEnabledAndNotOnTheReplyPath() {
+    void autodreamHookEnqueuesByDefaultAndStaysOffWhenDisabled() {
         completedTurn(conversation, "问题一");
         age(conversation, 60);
 
         var off = new MemoryProperties();
+        off.getAutoDream().setEnabled(false);
         var quiet = new IdleConversationScanner(stack.fixture().databaseClient(),
                 new MemoryJobQueue(stack.fixture().databaseClient()), off, stack.metrics(), () -> false);
         assertThat(off.getAutoDream().isEnabled()).isFalse();
+        assertThat(quiet.isAutoStartup()).isFalse();
         assertThat(quiet.scan().block(WAIT)).isZero();
+        assertThat(stack.rows("SELECT job_type FROM memory_jobs WHERE job_type = 'AUTODREAM'")).isEmpty();
 
         var on = new MemoryProperties();
-        on.getAutoDream().setEnabled(true);
         var hooked = new IdleConversationScanner(stack.fixture().databaseClient(),
                 new MemoryJobQueue(stack.fixture().databaseClient()), on, stack.metrics(), () -> false);
+        assertThat(on.getAutoDream().isEnabled()).isTrue();
+        assertThat(on.getSummary().isEnabled()).isFalse();
+        assertThat(on.getJudgement().isEnabled()).isFalse();
         assertThat(hooked.isAutoStartup()).isTrue();
         long last = lastSequence(conversation);
         assertThat(hooked.scan().block(WAIT)).isEqualTo(1);

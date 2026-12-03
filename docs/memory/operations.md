@@ -162,13 +162,13 @@
 
 用户遗忘或删除条目时：机械概要按剩余 ACTIVE 用户级条目整篇重写；模型写过的概要只去掉仍含该条目正文的行，其余保留。含该正文的索引注记一并清除。
 
-## autoDream 机会（默认关闭，不是每日额度）
+## autoDream 机会（默认开启，不是每日额度）
 
-`app.memory.consolidation.*` 仍只是后台模型任务的每日 Token 额度与并发。autoDream 是另一组开关 `app.memory.autodream.*`，默认关闭。打开后，闲置扫描（与轮次记录、记忆判断同一扫描）会为闲置会话登记 `AUTODREAM`。任务占用上面的每日额度。关闭时不登记、不注册处理器，已有任务保持未领取。
+`app.memory.consolidation.*` 仍只是后台模型任务的每日 Token 额度与并发。autoDream 是另一组开关 `app.memory.autodream.*`，默认开启。未另行配置时，闲置扫描（与轮次记录、记忆判断同一扫描）会为闲置会话登记 `AUTODREAM`。任务占用上面的每日额度。关闭（`enabled: false`）时不登记、不注册处理器，已有任务保持未领取。
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `enabled` | `false` | 是否在闲置扫描中登记机会，并注册处理器 |
+| `enabled` | `true` | 是否在闲置扫描中登记机会，并注册处理器；默认开启，可改为 `false` |
 | `max-experiences` | `8` | 机会里包含的最新有效消息条数 |
 | `max-experience-tokens` | `8000` | 这些经历在机会输入中的估算 Token 上限 |
 | `max-index-entries` | `20` | 带入的派生索引行数 |
@@ -228,7 +228,7 @@
 
 - 配置 `app.memory.judgement.*`：`enabled`（默认 `false`）、`max-source-tokens`（默认 12000）、`max-output-tokens`（默认 1200）、`job-timeout`（默认 120s）。
 - 已有条目（2026-10-30）：每轮判断前重新读取相关已有条目一并发给模型，使更正能以 UPDATE / SUPERSEDE 取代旧条目。相关 = 本会话最近写入的有效条目（不看字面是否匹配；跨会话开关打开时为来源消息在本会话中的用户级条目）与按本轮编号、关键词匹配到的条目的并集，范围与召回相同（开关开：用户级；关：本会话的会话级），只含 ACTIVE（未过期）、CANDIDATE、CONFLICT；按衰减后的分数排序、去重；字段为 id、revision、itemType、content、assertion、status。配置（`application.yml`）：`existing-max-items`（总条数，默认 10，0 表示不带）、`existing-recent-items`（其中本会话最近条目，默认 5）、`existing-max-tokens`（估算 Token 上限，默认 1500，超出时先去掉排名靠后的条目；不占用 `max-source-tokens`，实际用量照常计入租户每日额度）。三者只接受非负数，且 `existing-recent-items` 不得大于 `existing-max-items`，否则启动失败。
-- 触发：与轮次记录共用 `IdleConversationScanner`（D19）；启用 judgement、summary 或 autoDream 任一即可扫描；去重键 `judge:<conversationId>:<lastSeq>`。autoDream 的登记见下文，默认关闭。
+- 触发：与轮次记录共用 `IdleConversationScanner`（D19）；启用 judgement、summary 或 autoDream 任一即可扫描；去重键 `judge:<conversationId>:<lastSeq>`。autoDream 的登记见上文，默认开启。
 - 进度：`memory_index_progress.judged_through_sequence`（V12）。
 - 跨会话开关关闭时只写 `conversation_id` 非空的会话级条目。
 - 删除会话：事务内移除该会话来源；无剩余来源的条目标为 `INACTIVE`；物理清理删除会话级条目。
