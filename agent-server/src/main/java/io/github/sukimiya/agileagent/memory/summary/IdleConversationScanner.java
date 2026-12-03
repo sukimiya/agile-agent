@@ -29,7 +29,7 @@ import reactor.core.publisher.Mono;
  * {@code summarize:<conversationId>:<last completed sequence>}: one job per idle period (D19); M2b judgement
  * shares this idle detection (no accumulate-4-turns trigger). At most {@code idle-scan-batch} conversations per
  * scan. Runs when summary, judgement, or autoDream is enabled, and pauses while the single-instance guard
- * reports a peer. autoDream ({@code app.memory.autodream.enabled}, default off) only enqueues an opportunity on
+ * reports a peer. autoDream ({@code app.memory.autodream.enabled}, default on) only enqueues an opportunity on
  * this existing idle scan. It does not run inside the reply path, and it is not a separate scheduler.
  */
 @Component

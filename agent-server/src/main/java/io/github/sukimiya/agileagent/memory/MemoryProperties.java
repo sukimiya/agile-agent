@@ -468,13 +468,14 @@ public class MemoryProperties {
     }
 
     /**
-     * {@code app.memory.autodream.*}: one background consolidation opportunity. Off by default. This is not the
+     * {@code app.memory.autodream.*}: one background consolidation opportunity. On by default. This is not the
      * daily token quota ({@link Consolidation}) and not a fixed schedule; when enabled, the existing idle scan
      * may enqueue one opportunity per idle period. Counts and token budgets bound that opportunity's input.
+     * {@code enabled=false} stops new enqueue and handler registration; already queued jobs stay unclaimed.
      */
     public static class AutoDream {
-        /** Off: no handler and the idle scan does not enqueue {@code AUTODREAM}. */
-        private boolean enabled;
+        /** On unless configured off: the idle scan enqueues {@code AUTODREAM} and the handler is registered. */
+        private boolean enabled = true;
         /** Newest live messages included as experiences. */
         private int maxExperiences = 8;
         /** Estimated-token budget of those experiences in the opportunity input. */

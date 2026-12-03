@@ -117,11 +117,11 @@ app:
       deployment: remote
       remote-selection-factor: 1.0
       local-selection-factor: 1.0
-    # autoDream opportunity. Off by default. Not the daily token quota (consolidation.*) and not the reply path.
+    # autoDream opportunity. On by default. Not the daily token quota (consolidation.*) and not the reply path.
     # When enabled, the existing idle scan enqueues one AUTODREAM job per idle period. Counts and token budgets
-    # bound that opportunity's input only.
+    # bound that opportunity's input only. Set enabled to false to stop enqueue and handler registration.
     autodream:
-      enabled: false
+      enabled: true
       max-experiences: 8
       max-experience-tokens: 8000
       max-index-entries: 20
