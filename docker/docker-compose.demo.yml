@@ -1,0 +1,111 @@
+# Zero-JDK local demo. Pulls prebuilt GHCR images; no local JDK, Maven, or Node.js.
+# Isolated development only: mock-oauth2 is published on 127.0.0.1 and must not be exposed.
+#
+#   export LLM_CONFIG_SECRET="$(openssl rand -base64 32)"
+#   docker compose -f docker/docker-compose.demo.yml up
+#   open http://127.0.0.1:5173
+#
+# Override the image tag with AGILE_AGENT_IMAGE_TAG (default: latest).
+# Override the registry prefix with AGILE_AGENT_IMAGE_PREFIX (default: ghcr.io/sukimiya).
+name: agile-agent-demo
+
+services:
+  agile-agent-mock-oauth2:
+    image: ${AGILE_AGENT_IMAGE_PREFIX:-ghcr.io/sukimiya}/agile-agent-mock-oauth2:${AGILE_AGENT_IMAGE_TAG:-latest}
+    container_name: agile-agent-demo-mock-oauth2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:8090"
+    environment:
+      MOCK_OAUTH2_PORT: 8090
+      MOCK_OAUTH2_CLIENT_ID: agile-agent-local
+      MOCK_OAUTH2_CLIENT_SECRET: ""
+      MOCK_OAUTH2_REDIRECT_URIS: http://127.0.0.1:5173/api/auth/oauth2/callback
+      SERVER_ADDRESS: 0.0.0.0
+
+  agile-agent-server:
+    image: ${AGILE_AGENT_IMAGE_PREFIX:-ghcr.io/sukimiya}/agile-agent-server:${AGILE_AGENT_IMAGE_TAG:-latest}
+    container_name: agile-agent-demo-server
+    restart: unless-stopped
+    # M1 supports a single server instance only; do not scale this service.
+    deploy:
+      replicas: 1
+    ports:
+      - "127.0.0.1:8088:8088"
+    environment:
+      APP_DATA_DIR: /data
+      LLM_CONFIG_SECRET: ${LLM_CONFIG_SECRET:?LLM_CONFIG_SECRET must be set}
+      SPRING_PROFILES_ACTIVE: local-mock
+      SPRING_FLYWAY_URL: jdbc:mysql://mysql:3306/agile_agent_local?useSSL=false&allowPublicKeyRetrieval=true
+      SPRING_FLYWAY_USER: agile_agent_local
+      SPRING_FLYWAY_PASSWORD: ${LOCAL_MOCK_MYSQL_PASSWORD:-local-mock-password}
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/agile_agent_local?useSSL=false&allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_USERNAME: agile_agent_local
+      SPRING_DATASOURCE_PASSWORD: ${LOCAL_MOCK_MYSQL_PASSWORD:-local-mock-password}
+      SPRING_R2DBC_URL: r2dbc:mysql://mysql:3306/agile_agent_local?sslMode=DISABLED
+      SPRING_R2DBC_USERNAME: agile_agent_local
+      SPRING_R2DBC_PASSWORD: ${LOCAL_MOCK_MYSQL_PASSWORD:-local-mock-password}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      SPRING_DATA_REDIS_DATABASE: 0
+      # Browser redirect must use a loopback URL the host can open. Token exchange stays on the Compose network.
+      OAUTH2_AUTHORIZATION_URI: http://127.0.0.1:8090/oauth2/authorize
+      OAUTH2_TOKEN_URI: http://agile-agent-mock-oauth2:8090/oauth2/token
+      OAUTH2_USERINFO_URI: http://agile-agent-mock-oauth2:8090/oauth2/userinfo
+      OAUTH2_REVOCATION_URI: http://agile-agent-mock-oauth2:8090/oauth2/revoke
+      OAUTH2_CLIENT_ID: agile-agent-local
+      OAUTH2_CLIENT_SECRET: ""
+      OAUTH2_REDIRECT_URI: http://127.0.0.1:5173/api/auth/oauth2/callback
+      OAUTH2_FRONTEND_REDIRECT_URI: http://127.0.0.1:5173/login/callback
+      COS_BUCKET_ENDPOINT: ${COS_BUCKET_ENDPOINT:-}
+      COS_SECRET_ID: ${COS_SECRET_ID:-}
+      COS_SECRET_KEY: ${COS_SECRET_KEY:-}
+    volumes:
+      - agile-agent-demo-data:/data
+    depends_on:
+      agile-agent-mock-oauth2:
+        condition: service_started
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  agile-agent-web:
+    image: ${AGILE_AGENT_IMAGE_PREFIX:-ghcr.io/sukimiya}/agile-agent-web:${AGILE_AGENT_IMAGE_TAG:-latest}
+    container_name: agile-agent-demo-web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5173:5173"
+    depends_on:
+      agile-agent-server:
+        condition: service_started
+
+  mysql:
+    image: mysql:8.4
+    container_name: agile-agent-demo-mysql
+    environment:
+      MYSQL_DATABASE: agile_agent_local
+      MYSQL_USER: agile_agent_local
+      MYSQL_PASSWORD: ${LOCAL_MOCK_MYSQL_PASSWORD:-local-mock-password}
+      MYSQL_ROOT_PASSWORD: ${LOCAL_MOCK_MYSQL_ROOT_PASSWORD:-local-mock-root-password}
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    volumes:
+      - agile-agent-demo-mysql:/var/lib/mysql
+
+  redis:
+    image: redis:7-alpine
+    container_name: agile-agent-demo-redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  agile-agent-demo-data:
+  agile-agent-demo-mysql:

@@ -1,6 +1,6 @@
 # Local development
 
-This page collects local build, Compose, and `start.sh` details that used to live on the repository homepage. For the shortest path, see the [README Quick start](../README.md#quick-start). Production OAuth2 variables and claim mappings are in the [OAuth2 provider guide](oauth2-provider-integration.md).
+This page collects local build, Compose, and `start.sh` details that used to live on the repository homepage. For the shortest path, see the [README Quick start](../README.md#quick-start). The zero-JDK demo uses `docker/docker-compose.demo.yml` and the GHCR images built by `.github/workflows/publish-images.yml`. Production OAuth2 variables and claim mappings are in the [OAuth2 provider guide](oauth2-provider-integration.md).
 
 ## Maven build commands
 

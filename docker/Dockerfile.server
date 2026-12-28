@@ -1,0 +1,31 @@
+# Multi-stage server image for GHCR and the zero-JDK demo Compose file.
+# The Jenkins / local-mock path still uses docker/Dockerfile, which copies a prebuilt JAR.
+
+FROM maven:3.10.3-eclipse-temurin-25 AS build
+WORKDIR /src
+
+COPY pom.xml .
+COPY agent-spi/pom.xml agent-spi/pom.xml
+COPY agent-server/pom.xml agent-server/pom.xml
+COPY mock-oauth2/pom.xml mock-oauth2/pom.xml
+COPY agent-spi/src agent-spi/src
+COPY agent-server/src agent-server/src
+COPY mock-oauth2/src mock-oauth2/src
+
+RUN mvn -pl agent-server -am -DskipTests package
+
+FROM eclipse-temurin:25-jdk-alpine-3.22
+
+# Alpine ships busybox sh only. bash keeps interactive container consoles usable.
+RUN apk add --no-cache bash
+
+WORKDIR /app
+EXPOSE 8088
+
+COPY --from=build /src/agent-server/target/agile-agent-server-0.0.1-SNAPSHOT.jar /app/agile-agent-server.jar
+
+ENV JAVA_HOME=/opt/java/openjdk
+ENV PATH=$PATH:$JAVA_HOME/bin
+ENV APP_DATA_DIR=/data
+
+ENTRYPOINT ["java","-server","-XX:+UseCompactObjectHeaders","--enable-native-access=ALL-UNNAMED","-Xms1024m","-Xmx1024m","-Djava.security.egd=file:/dev/urandom","-Duser.timezone=Asia/Shanghai","-jar","/app/agile-agent-server.jar"]

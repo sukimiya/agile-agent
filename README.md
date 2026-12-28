@@ -81,9 +81,28 @@ This table is about positioning, not a feature checklist of the other projects.
 
 ## Quick start
 
-The shortest local path is the Compose `local-mock` profile. It starts an isolated server, the mock identity provider, MySQL, and Redis.
+The fastest path is Docker Compose with prebuilt GHCR images. It starts the web UI, the server, the mock identity provider, MySQL 8.4, and Redis. JDK 25, Maven, and Node.js are not required.
 
-**Prerequisites:** JDK 25, Maven, Docker Compose, and a way to generate `LLM_CONFIG_SECRET` (the example uses `openssl`). The stack runs on MySQL 8.4 and Redis; the server image is based on `eclipse-temurin:25-jdk-alpine-3.22` with a fixed 1 GB heap (`-Xms1024m`/`-Xmx1024m`). Reserve additional memory beyond the heap for the container.
+**Prerequisites:** Docker Compose and a way to generate `LLM_CONFIG_SECRET` (the example uses `openssl`). Reserve memory beyond the server image's fixed 1 GB heap (`-Xms1024m`/`-Xmx1024m`).
+
+```sh
+export LLM_CONFIG_SECRET="$(openssl rand -base64 32)"
+docker compose -f docker/docker-compose.demo.yml up
+```
+
+Then open `http://127.0.0.1:5173`, sign in, and pick a seeded mock identity. The UI completes the OAuth2 callback on `/login/callback`. Published images are `ghcr.io/sukimiya/agile-agent-server`, `ghcr.io/sukimiya/agile-agent-mock-oauth2`, and `ghcr.io/sukimiya/agile-agent-web`. The default tag is `latest`; set `AGILE_AGENT_IMAGE_TAG` to pin a version such as `v0.1.0`. GitHub Actions publishes those images on `v*` tags and on manual `workflow_dispatch`, for `linux/amd64` and `linux/arm64`.
+
+To stop the demo stack, press Ctrl-C. Remove demo databases and uploaded files with:
+
+```sh
+docker compose -f docker/docker-compose.demo.yml down -v
+```
+
+### Build from source
+
+Developers who already have JDK 25 and Maven can build locally and start the Compose `local-mock` profile. It starts an isolated server, the mock identity provider, MySQL, and Redis.
+
+**Prerequisites:** JDK 25, Maven, Docker Compose, and a way to generate `LLM_CONFIG_SECRET`. The server image is based on `eclipse-temurin:25-jdk-alpine-3.22` with a fixed 1 GB heap (`-Xms1024m`/`-Xmx1024m`). Reserve additional memory beyond the heap for the container.
 
 ```sh
 export LLM_CONFIG_SECRET="$(openssl rand -base64 32)"
@@ -97,14 +116,14 @@ Notes:
 
 - Keep `LLM_CONFIG_SECRET` stable while encrypted tenant keys need to be read, including across restarts, redeployments, and restores of the same database; never commit it. Compose has no fallback value.
 - The server's other production OAuth settings include `OAUTH2_AUTHORIZATION_URI`, `OAUTH2_TOKEN_URI`, `OAUTH2_USERINFO_URI`, optional `OAUTH2_REVOCATION_URI`, `OAUTH2_CLIENT_ID`, and `OAUTH2_CLIENT_SECRET`. Configure the claim mappings such as `OAUTH2_CLAIM_SUBJECT`, `OAUTH2_CLAIM_DISPLAY_NAME`, `OAUTH2_CLAIM_ROLES`, `OAUTH2_CLAIM_MANAGEABLE_ORG_IDS`, and `OAUTH2_CLAIM_READABLE_ORG_IDS` for your provider's user-info response. See the [OAuth2 provider guide](docs/oauth2-provider-integration.md) for the complete variable list, HTTPS requirements, claim defaults and admin grants for providers without role or organization claims, and a GitHub OAuth App example.
-- The local-mock profile publishes the server and mock provider ports on `127.0.0.1` only. They are reachable from the same host and cannot be reached directly from other machines. The published ports are the server (`8088`) and mock provider (`8090`).
+- The local-mock profile publishes the server and mock provider ports on `127.0.0.1` only. The demo Compose file uses the same loopback binding, and also publishes the web UI on `127.0.0.1:5173`. They are reachable from the same host and cannot be reached directly from other machines. The published ports are the web UI (`5173`, demo only), the server (`8088`), and the mock provider (`8090`).
 - Package `agent-server` and `mock-oauth2` first so Compose can mount the mock provider JAR.
 - More local commands (`start.sh`, extra Maven targets, and the image JVM flags) are in [local development](docs/local-development.md).
-- This profile is for isolated development. Do not expose the mock provider to the internet or reuse its development passwords elsewhere.
+- These profiles are for isolated development. Do not expose the mock provider to the internet or reuse its development passwords elsewhere.
 
 Seeded mock identities (local fixtures, not business accounts): `platform-admin`, `tenant-a-admin`, `tenant-a-user`, `tenant-b-admin`, and `tenant-b-user`. Details are in the [OAuth2 provider guide](docs/oauth2-provider-integration.md#local-mock-provider).
 
-To stop the stack, press Ctrl-C. Remove local development databases and uploaded files with:
+To stop the source-build stack, press Ctrl-C. Remove local development databases and uploaded files with:
 
 ```sh
 docker compose -f docker/docker-compose.yml --profile local-mock down -v
@@ -218,6 +237,7 @@ Known follow-ups from the current tree:
 - The compression ratio has not been measured on production data.
 - The Alpine image (`eclipse-temurin:25-jdk-alpine-3.22` with zstd-jni) has been verified with a real Docker build on aarch64 musl, not only in a chroot.
 - The `Jenkinsfile` builds the server image locally and does not log in to or push to a registry. JDK 25 has been verified in one Jenkins environment; confirm the same JDK on any other build agents before the first release.
+- GHCR images (`agile-agent-server`, `agile-agent-mock-oauth2`, `agile-agent-web`) are published by `.github/workflows/publish-images.yml` for `linux/amd64` and `linux/arm64`. The multi-stage server image keeps the Alpine JDK 25 runtime and zstd-jni native access flags used by `docker/Dockerfile`.
 - Adaptation of the enterprise API Agent (`mcp-tool`) follows M2 acceptance.
 
 ## Documentation

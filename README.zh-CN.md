@@ -81,9 +81,28 @@ LangChain4j 和 Spring AI 是很好的库，适合在你自己编写的应用*�
 
 ## 快速开始
 
-本地最短路径是 Compose 的 `local-mock` profile。它会启动隔离的服务端、模拟身份提供方、MySQL 和 Redis。
+最快的路径是用预构建的 GHCR 镜像跑 Docker Compose。它会启动 Web UI、服务端、模拟身份提供方、MySQL 8.4 和 Redis。不需要本机安装 JDK 25、Maven 或 Node.js。
 
-**前置条件：** JDK 25、Maven、Docker Compose，以及生成 `LLM_CONFIG_SECRET` 的方式（下面的例子使用 `openssl`）。运行依赖 MySQL 8.4 和 Redis；服务端镜像基于 `eclipse-temurin:25-jdk-alpine-3.22`，堆内存固定为 1 GB（`-Xms1024m`/`-Xmx1024m`）。请在堆之外再为容器预留一些内存。
+**前置条件：** Docker Compose，以及生成 `LLM_CONFIG_SECRET` 的方式（下面的例子使用 `openssl`）。请在服务端镜像固定的 1 GB 堆内存（`-Xms1024m`/`-Xmx1024m`）之外再预留一些内存。
+
+```sh
+export LLM_CONFIG_SECRET="$(openssl rand -base64 32)"
+docker compose -f docker/docker-compose.demo.yml up
+```
+
+然后打开 `http://127.0.0.1:5173`，登录并选择一个预置的模拟身份。UI 会在 `/login/callback` 完成 OAuth2 回调。发布的镜像是 `ghcr.io/sukimiya/agile-agent-server`、`ghcr.io/sukimiya/agile-agent-mock-oauth2` 和 `ghcr.io/sukimiya/agile-agent-web`。默认标签是 `latest`；可用 `AGILE_AGENT_IMAGE_TAG` 固定某个版本，例如 `v0.1.0`。GitHub Actions 会在推送 `v*` 标签以及手动 `workflow_dispatch` 时发布这些镜像，平台为 `linux/amd64` 和 `linux/arm64`。
+
+停止演示栈请按 Ctrl-C。删除演示数据库和上传文件：
+
+```sh
+docker compose -f docker/docker-compose.demo.yml down -v
+```
+
+### 从源码构建
+
+已经安装 JDK 25 和 Maven 的开发者可以在本地构建，并启动 Compose 的 `local-mock` profile。它会启动隔离的服务端、模拟身份提供方、MySQL 和 Redis。
+
+**前置条件：** JDK 25、Maven、Docker Compose，以及生成 `LLM_CONFIG_SECRET` 的方式。服务端镜像基于 `eclipse-temurin:25-jdk-alpine-3.22`，堆内存固定为 1 GB（`-Xms1024m`/`-Xmx1024m`）。请在堆之外再为容器预留一些内存。
 
 ```sh
 export LLM_CONFIG_SECRET="$(openssl rand -base64 32)"
@@ -97,14 +116,14 @@ docker compose -f docker/docker-compose.yml --profile local-mock up --build agil
 
 - 只要这个数据库里还有需要读取的加密租户密钥（包括重启、重新部署和从同一份数据库恢复），就保持 `LLM_CONFIG_SECRET` 不变；不要把它提交到仓库。Compose 没有为它提供默认值。
 - 生产环境还需要配置 `OAUTH2_AUTHORIZATION_URI`、`OAUTH2_TOKEN_URI`、`OAUTH2_USERINFO_URI`，以及可选的 `OAUTH2_REVOCATION_URI`、`OAUTH2_CLIENT_ID` 和 `OAUTH2_CLIENT_SECRET`。请按身份提供方的用户信息响应配置声明映射，例如 `OAUTH2_CLAIM_SUBJECT`、`OAUTH2_CLAIM_DISPLAY_NAME`、`OAUTH2_CLAIM_ROLES`、`OAUTH2_CLAIM_MANAGEABLE_ORG_IDS` 和 `OAUTH2_CLAIM_READABLE_ORG_IDS`。完整变量列表、HTTPS 要求、缺少角色或组织声明时的默认值和管理员授予，以及 GitHub OAuth App 示例，见 [OAuth2 接入指南](docs/oauth2-provider-integration.md)。
-- `local-mock` profile 只把服务端和模拟身份服务的端口发布在 `127.0.0.1` 上，只能从本机访问。发布的端口是服务端（`8088`）和模拟身份服务（`8090`）。
+- 演示 Compose 文件和 `local-mock` profile 只把服务端和模拟身份服务的端口发布在 `127.0.0.1` 上，只能从本机访问。发布的端口是 Web UI（`5173`，仅演示栈）、服务端（`8088`）和模拟身份服务（`8090`）。
 - 请先打包 `agent-server` 和 `mock-oauth2`，以便 Compose 挂载模拟身份服务的 JAR。
 - 更多本地命令（`start.sh`、额外的 Maven 目标和镜像 JVM 参数）见[本地开发说明](docs/local-development.md)。
-- 该 profile 仅用于隔离的本地开发。不要把模拟身份服务暴露到公网，也不要在其他环境复用它的开发密码。
+- 这些 profile 仅用于隔离的本地开发。不要把模拟身份服务暴露到公网，也不要在其他环境复用它的开发密码。
 
 预置的模拟身份（本地夹具，不是业务账号）：`platform-admin`、`tenant-a-admin`、`tenant-a-user`、`tenant-b-admin`、`tenant-b-user`。详见 [OAuth2 接入指南](docs/oauth2-provider-integration.md#local-mock-provider)。
 
-停止服务请按 Ctrl-C。删除本地开发数据库和上传文件：
+停止源码构建栈请按 Ctrl-C。删除本地开发数据库和上传文件：
 
 ```sh
 docker compose -f docker/docker-compose.yml --profile local-mock down -v
@@ -218,6 +237,7 @@ public final class InventoryCapabilityProvider implements AgentCapabilityProvide
 - 压缩比尚未在生产数据上测量。
 - Alpine 镜像（`eclipse-temurin:25-jdk-alpine-3.22`，含 zstd-jni）已在真实 Docker 构建中验证过（aarch64 musl），不只是 chroot。
 - `Jenkinsfile` 只在本地构建服务端镜像，不登录、不推送镜像仓库。已在一套 Jenkins 环境中验证过 JDK 25；首次发版前请确认其他构建节点同样使用 JDK 25。
+- GHCR 镜像（`agile-agent-server`、`agile-agent-mock-oauth2`、`agile-agent-web`）由 `.github/workflows/publish-images.yml` 发布，平台为 `linux/amd64` 和 `linux/arm64`。多阶段服务端镜像沿用 `docker/Dockerfile` 的 Alpine JDK 25 运行时和 zstd-jni 本地访问参数。
 - 企业 API Agent（`mcp-tool`）的适配放在 M2 验收之后。
 
 ## 文档

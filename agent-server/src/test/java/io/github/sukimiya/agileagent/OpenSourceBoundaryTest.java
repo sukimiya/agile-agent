@@ -141,6 +141,31 @@ class OpenSourceBoundaryTest {
     }
 
     @Test
+    void demoComposePublishesLoopbackPortsAndRequiresLlmConfigSecret() throws IOException {
+        Path root = findRepositoryRoot(Path.of("").toAbsolutePath());
+        Path demoComposePath = root.resolve("docker/docker-compose.demo.yml");
+        assertThat(demoComposePath).exists();
+        String compose = Files.readString(demoComposePath, StandardCharsets.UTF_8);
+        String server = composeServiceSection(compose, "agile-agent-server");
+        String mockProvider = composeServiceSection(compose, "agile-agent-mock-oauth2");
+        String web = composeServiceSection(compose, "agile-agent-web");
+
+        assertThat(compose)
+                .contains("LLM_CONFIG_SECRET: ${LLM_CONFIG_SECRET:?LLM_CONFIG_SECRET must be set}")
+                .doesNotContain("${LLM_CONFIG_SECRET:-")
+                .doesNotContain("LLM_CONFIG_SECRET:-");
+        assertThat(server).contains("- \"127.0.0.1:8088:8088\"").doesNotContain("- \"8088:8088\"");
+        assertThat(mockProvider)
+                .contains("- \"127.0.0.1:8090:8090\"", "SERVER_ADDRESS: 0.0.0.0")
+                .doesNotContain("- \"8090:8090\"");
+        assertThat(web).contains("- \"127.0.0.1:5173:5173\"").doesNotContain("- \"5173:5173\"");
+        assertThat(compose).doesNotContain("- \"0.0.0.0:");
+
+        String readme = Files.readString(root.resolve("README.md"), StandardCharsets.UTF_8);
+        assertThat(readme).contains("docker/docker-compose.demo.yml", "http://127.0.0.1:5173");
+    }
+
+    @Test
     void releaseDocumentationCoversMigrationDeploymentAndAdapterPackaging() throws IOException {
         Path root = findRepositoryRoot(Path.of("").toAbsolutePath());
         String readme = Files.readString(root.resolve("README.md"), StandardCharsets.UTF_8);
