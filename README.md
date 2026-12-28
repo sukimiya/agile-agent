@@ -1,12 +1,17 @@
 # Agile Agent
 
-Enterprise Agent server for Java and Spring: multi-tenant OAuth2, long-term memory, and a pluggable capability SPI.
+Deployable Java 25 / Spring Boot 3.5 WebFlux Agent server: multi-tenant OAuth2, encrypted tenant model keys, and vector-free 4-layer long-term memory.
 
 [![JDK 25](https://img.shields.io/badge/JDK-25-orange)](https://openjdk.org/projects/jdk/25/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5.16-6DB33F)](https://spring.io/projects/spring-boot)
 [![WebFlux](https://img.shields.io/badge/WebFlux-reactive-brightgreen)](https://docs.spring.io/spring-framework/reference/web/webflux.html)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue)](LICENSE)
 [中文文档](README.zh-CN.md)
+
+- **A server you deploy.** HTTP APIs, OAuth2 login, tenant model keys encrypted with `LLM_CONFIG_SECRET`, and business capabilities that plug in through `agent-spi`.
+- **Vector-free 4-layer memory.** Hot context, key memories, a retrieval index, and the raw conversation archive. Recall uses deterministic codes and Chinese full-text search.
+- **Memory you can audit.** Provenance, anti-poisoning checks, and an explanation of what was recalled on each turn. Live-model baseline: M1 11/12, M2a 16/17, M2b **24/24**, Recall@5 = **1.00**, **0** poisoned items.
+- **autoDream, on by default.** After a conversation goes idle, the model may update derived index notes, key memories, and the inventory overview—or return `NO_CHANGE`. Raw conversations stay untouched. Set `app.memory.autodream.enabled: false` to turn it off.
 
 ![Memory eval baselines by version](docs/images/recall-by-version.svg)
 
@@ -22,7 +27,7 @@ The Java/Spring enterprise stack has plenty of LLM *libraries*. It has fewer rea
 - **Stable capability SPI.** External systems connect through `agent-spi` (`AgentCapabilityProvider` and related types). Adapters are regular Spring Boot dependencies—the server does not download or dynamically load JARs.
 - **Orchestrator + domain agents.** An `Orchestrator` routes each turn to a `DomainAgent`, which only executes tools declared by the selected capability.
 - **Multi-tenant OAuth2.** Authorization-code login against your identity provider, with claim mappings for tenant, roles, and organization scope. A standalone `mock-oauth2` module exists for local development only.
-- **Memory built for production conversations.** Three phases on `main`: durable persistence and crash recovery (M1), context budget plus Chinese full-text recall (M2a), and long-term memory with provenance, anti-poisoning checks, and opt-in compression (M2b).
+- **Vector-free 4-layer memory.** Durable persistence and crash recovery (M1), context budget plus Chinese full-text recall (M2a), and long-term memory with provenance, anti-poisoning checks, explainable per-turn recall, and opt-in compression (M2b). Background `autoDream` consolidation is on by default.
 - **Reactive throughout.** JDK 25 and Spring Boot 3.5.16 with `spring-boot-starter-webflux`. SPI methods return Reactor `Mono` values.
 
 ## Architecture
@@ -54,7 +59,8 @@ Maven modules:
 - **Built-in `KNOWLEDGE` capability.** The server ships a knowledge-base provider that lets the model read approved documents through `readKnowledgeDoc`.
 - **OAuth2 multi-tenancy.** Configure authorization, token, user-info, and optional revocation endpoints; map subject, tenant, roles, and readable/manageable organization IDs from user-info claims.
 - **Tenant LLM configuration.** Tenant model API keys are encrypted with `LLM_CONFIG_SECRET`. The same secret must be used by every instance that reads those keys.
-- **Conversation memory (M1 / M2a / M2b).** MySQL-backed conversations, turns, tool calls, and attachments; interrupted-turn recovery and single-instance protection; per-model context budget and Chinese full-text recall (no vector service); LLM + versioned Rules memory judgement with provenance and anti-poisoning checks.
+- **Conversation memory (M1 / M2a / M2b).** MySQL-backed conversations, turns, tool calls, and attachments; interrupted-turn recovery and single-instance protection; per-model context budget and Chinese full-text recall (no vector service); LLM + versioned Rules memory judgement with provenance and anti-poisoning checks; explainable per-turn recall.
+- **autoDream consolidation.** On by default (`app.memory.autodream.enabled: true`). The idle scan gives the model one background opportunity to write derived index notes, key memories, and the inventory overview, or to return `NO_CHANGE`. It never rewrites or deletes L3 raw conversations. The stored overview stays in full; each message cites a selected excerpt.
 - **Opt-in storage features.** Memory judgement, turn records, and raw-message compression default to off. Cross-conversation recall is off by default.
 
 Current operational constraint: **one live server instance per deployment namespace**. See [Documentation](#documentation).
@@ -68,7 +74,7 @@ LangChain4j and Spring AI are excellent libraries for calling models and composi
 | What you take home | A Java library you embed | A Spring library you embed | A deployable Agent server (`agent-server`) plus `agent-spi` |
 | Identity | You wire it in your app | You wire it in your app | Built-in OAuth2 authorization-code login and tenant/org claim mapping |
 | Extending tools / skills | Library APIs in your process | Library APIs in your process | `AgentCapabilityProvider` adapters as Maven dependencies |
-| Conversation memory | You choose and integrate a store | You choose and integrate a store | Built-in M1 / M2a / M2b memory, APIs, and eval baselines |
+| Conversation memory | You choose and integrate a store | You choose and integrate a store | Built-in vector-free 4-layer memory, autoDream, APIs, and eval baselines |
 | Typical use | Build Agent features into an existing service | Build Agent features into a Spring app | Run an Agent platform and plug business systems into it |
 
 This table is about positioning, not a feature checklist of the other projects.
@@ -171,11 +177,30 @@ The current reactor version is `0.0.1-SNAPSHOT`; consumers should use a released
 
 ## Memory and evaluation
 
-Conversation memory ships in three phases, all on `main`:
+Conversation memory is a vector-free 4-layer runtime, shipped in three phases on `main`:
+
+- **L0 — hot context.** The messages assembled for this turn, under a per-model context budget.
+- **L1 — key memories.** Durable items with provenance, written by optional idle judgement, user corrections, forget/restore, and autoDream.
+- **L2 — retrieval index.** Original-text chunks and optional turn records. Recall uses deterministic codes and Chinese full-text search.
+- **L3 — raw archive.** Conversations, turns, tool calls, and attachments stored in MySQL. Soft deletion keeps the rows; normal reads exclude them.
+
+The three delivery phases:
 
 - **M1 — durable persistence.** Conversations, turns, tool calls, and attachments are stored in MySQL, with idempotent chat entry points, recovery of interrupted turns, and single-instance protection. [M1 acceptance](docs/memory/phase-1-acceptance.md)
 - **M2a — context and recall.** A per-model context budget, background for domain agents, per-turn memory records, and basic recall (deterministic codes plus Chinese full-text; no vector service). Cross-conversation recall is off by default. [M2a acceptance](docs/memory/phase-2a-acceptance.md)
 - **M2b — long-term memory.** LLM + versioned global Rules memory judgement with provenance and anti-poisoning checks; corrections update or supersede existing items; a per-tenant consolidation token quota; optional per-user profile and light one-hop relations; per-turn recall explanation and a user memory API; soft deletion, forgetting/restoring in chat, recall-recency decay, Rules version replay, and tiered compression of raw messages. [M2b acceptance](docs/memory/phase-2b-acceptance.md)
+
+### autoDream
+
+`autoDream` is background memory consolidation, off the reply path. It is **enabled by default** (`app.memory.autodream.enabled: true`) and can be turned off. When a conversation goes idle, the existing idle scan enqueues one `AUTODREAM` opportunity. The model sees recent experiences, the derived index, L1 items, and the inventory overview, then decides whether to write.
+
+- Writes land only on derived results: index notes on chunks (the original chunk text is unchanged), L1 items, and the full inventory overview.
+- It never rewrites, truncates, or deletes L3 raw conversations.
+- Returning `NO_CHANGE` is a complete outcome: the job finishes and is not retried as a failure.
+- The inventory overview is stored in full. Each later message cites a selected excerpt whose length follows the configured context window; that excerpt is not written back over the stored overview.
+- `app.memory.consolidation.*` is the per-tenant daily token quota for background model jobs, including `AUTODREAM`. It is not autoDream itself.
+
+Details: [consolidation principles](docs/memory/consolidation-principles.md) and [memory operations](docs/memory/operations.md).
 
 The real-model evaluation (`-Pmemory-eval-live`) runs 24 answer cases against one fixed provider model, by hand, in an isolated environment. Results are compared case by case with every recorded baseline in [eval-baselines.json](docs/memory/eval-baselines.json):
 
@@ -183,7 +208,7 @@ The real-model evaluation (`-Pmemory-eval-live`) runs 24 answer cases against on
 - **Recall@5 = 1.00** and source accuracy = 1.00; 0 poisoned items asserted as user facts.
 - The Task 9 run forced warm-then-cold compression of every original before the probes and was also **24/24** with no regressions.
 
-Details, cost, and latency are in [eval-baseline.md](docs/memory/eval-baseline.md) sections 4–5. The quality gate is: no regression against any baseline, no poisoned content, and Recall@5 ≥ 0.9.
+Details, cost, and latency are in [eval-baseline.md](docs/memory/eval-baseline.md) sections 4–5. The quality gate is: no regression against any baseline, no poisoned content, and Recall@5 ≥ 0.9. The live-model baseline above was recorded for M2b recall and judgement; it is not an autoDream quality measurement.
 
 ## Roadmap
 
@@ -204,7 +229,9 @@ Known follow-ups from the current tree:
 | Local development (Maven, `start.sh`, image flags) | [docs/local-development.md](docs/local-development.md) |
 | Memory HTTP API | [docs/memory/api.md](docs/memory/api.md) |
 | Memory operations, single-instance protection, compression, recovery | [docs/memory/operations.md](docs/memory/operations.md) |
+| autoDream consolidation principles | [docs/memory/consolidation-principles.md](docs/memory/consolidation-principles.md) |
 | Evaluation baselines | [docs/memory/eval-baseline.md](docs/memory/eval-baseline.md) |
+| Embodied local-memory derivative (design note, not implemented) | [docs/memory/embodied-local-derivative.md](docs/memory/embodied-local-derivative.md) |
 | Migrating from the earlier single-module layout | [docs/spec/migration-from-single-module.md](docs/spec/migration-from-single-module.md) |
 
 Raw-message compression defaults, zstd warm/cold tiers, and related metrics live under [memory operations](docs/memory/operations.md#原始消息分层压缩m2b-task-9默认关闭). Deployment is single-instance (`replicas=1`); a second live instance in the same namespace logs `INSTANCE_CONFLICT`, marks `/actuator/health` `OUT_OF_SERVICE`, and refuses new turns with 503 until only one remains. See [single-instance protection](docs/memory/operations.md#单实例保护). Do not use that health status as a liveness probe that restarts the container.
