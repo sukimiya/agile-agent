@@ -17,6 +17,12 @@ web/dist-ssr/
 web/.next/
 web/*.log
 
+# local AOCI cognition artifacts
+aoci.txt
+aoci.code.txt
+aoci.meta.txt
+.aoci/
+
 # subagent-driven-development scratch (briefs/reports/diffs/ledger)
 .superpowers/
 
