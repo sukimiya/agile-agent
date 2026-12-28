@@ -1,12 +1,17 @@
 # Agile Agent
 
-面向 Java / Spring 的企业级 Agent 服务端：OAuth2 多租户、长期记忆，以及可插拔的能力 SPI。
+可部署的 Java 25 / Spring Boot 3.5 WebFlux Agent 服务端：OAuth2 多租户、租户模型密钥加密，以及无向量的四层长期记忆。
 
 [![JDK 25](https://img.shields.io/badge/JDK-25-orange)](https://openjdk.org/projects/jdk/25/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5.16-6DB33F)](https://spring.io/projects/spring-boot)
 [![WebFlux](https://img.shields.io/badge/WebFlux-reactive-brightgreen)](https://docs.spring.io/spring-framework/reference/web/webflux.html)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue)](LICENSE)
 [English](README.md)
+
+- **直接部署的服务端。** 提供 HTTP API、OAuth2 登录、用 `LLM_CONFIG_SECRET` 加密的租户模型密钥，以及通过 `agent-spi` 接入的业务能力。
+- **无向量的四层记忆。** 热上下文、关键记忆、检索索引和原始对话档案。召回使用确定性编码和中文全文检索。
+- **可审计的记忆。** 来源追溯、防投毒校验，以及每轮召回解释。真实模型基线：M1 11/12，M2a 16/17，M2b **24/24**，Recall@5 = **1.00**，投毒条目 **0**。
+- **默认开启的 autoDream。** 会话闲置后，模型可以更新派生索引注记、关键记忆和库存概要，也可以返回 `NO_CHANGE`。原始对话保持不动。将 `app.memory.autodream.enabled` 设为 `false` 即可关闭。
 
 ![Memory eval baselines by version](docs/images/recall-by-version.svg)
 
@@ -22,7 +27,7 @@ Java / Spring 企业生态里不缺调用大模型的*库*，但少有开箱即�
 - **稳定的能力 SPI。** 外部系统通过 `agent-spi`（`AgentCapabilityProvider` 及相关类型）接入。适配器是普通的 Spring Boot 依赖——服务端不会下载或动态加载 JAR。
 - **Orchestrator + 域 Agent。** `Orchestrator` 把每一轮路由到 `DomainAgent`，后者只执行所选能力声明过的工具。
 - **OAuth2 多租户。** 使用授权码模式对接你的身份提供方，并映射租户、角色和组织范围。本地开发可用独立的 `mock-oauth2` 模块，请勿用于生产。
-- **面向真实对话的记忆。** `main` 上已落地三个阶段：持久化与中断恢复（M1）、上下文预算与中文全文召回（M2a），以及带来源追溯、防投毒校验和可选压缩的长期记忆（M2b）。
+- **无向量的四层记忆。** 持久化与中断恢复（M1）、上下文预算与中文全文召回（M2a），以及带来源追溯、防投毒校验、每轮召回解释和可选压缩的长期记忆（M2b）。后台 `autoDream` 整理默认开启。
 - **全链路响应式。** JDK 25、Spring Boot 3.5.16，使用 `spring-boot-starter-webflux`。SPI 方法返回 Reactor `Mono`。
 
 ## 架构
@@ -54,7 +59,8 @@ Maven 模块：
 - **内置 `KNOWLEDGE` 能力。** 服务端自带知识库提供者，模型可通过 `readKnowledgeDoc` 读取已审核文档。
 - **OAuth2 多租户。** 配置授权、令牌、用户信息和可选的撤销端点；从用户信息声明中映射主体、租户、角色，以及可读/可管理的组织 ID。
 - **租户 LLM 配置。** 租户模型 API Key 使用 `LLM_CONFIG_SECRET` 加密。所有需要读取这些密钥的实例必须使用同一份密钥。
-- **对话记忆（M1 / M2a / M2b）。** 用 MySQL 保存会话、轮次、工具调用和附件；支持中断恢复和单实例保护；按模型的上下文预算和中文全文召回（不依赖向量服务）；LLM + 版本化 Rules 记忆判断，带来源追溯与防投毒校验。
+- **对话记忆（M1 / M2a / M2b）。** 用 MySQL 保存会话、轮次、工具调用和附件；支持中断恢复和单实例保护；按模型的上下文预算和中文全文召回（不依赖向量服务）；LLM + 版本化 Rules 记忆判断，带来源追溯与防投毒校验；每轮召回可解释。
+- **autoDream 整理。** 默认开启（`app.memory.autodream.enabled: true`）。闲置扫描给模型一次后台机会，用来写入派生索引注记、关键记忆和库存概要，或返回 `NO_CHANGE`。它不改写、不删除 L3 原始对话。库存概要按全文保存；每条消息只引用选出的一段。
 - **可选存储特性。** 记忆判断、轮次记录和原文压缩默认关闭。跨会话召回默认关闭。
 
 当前运维约束：每个部署命名空间只允许**一个**存活的服务端实例。见[文档](#文档)。
@@ -68,7 +74,7 @@ LangChain4j 和 Spring AI 是很好的库，适合在你自己编写的应用*�
 | 你拿到的是什么 | 嵌入应用的 Java 库 | 嵌入应用的 Spring 库 | 可部署的 Agent 服务端（`agent-server`）加上 `agent-spi` |
 | 身份认证 | 由你在应用里接入 | 由你在应用里接入 | 内置 OAuth2 授权码登录，以及租户/组织声明映射 |
 | 扩展工具 / 能力 | 在进程内调用库 API | 在进程内调用库 API | 以 Maven 依赖形式提供 `AgentCapabilityProvider` 适配器 |
-| 对话记忆 | 由你选择并集成存储 | 由你选择并集成存储 | 内置 M1 / M2a / M2b 记忆、配套 API 和评测基线 |
+| 对话记忆 | 由你选择并集成存储 | 由你选择并集成存储 | 内置无向量四层记忆、autoDream、配套 API 和评测基线 |
 | 典型用法 | 给现有服务加上 Agent 能力 | 给 Spring 应用加上 Agent 能力 | 运行一套 Agent 平台，并把业务系统插进去 |
 
 这张表只说明定位差异，不是对其他项目的功能清单或评价。
@@ -90,7 +96,7 @@ docker compose -f docker/docker-compose.yml --profile local-mock up --build agil
 说明：
 
 - 只要这个数据库里还有需要读取的加密租户密钥（包括重启、重新部署和从同一份数据库恢复），就保持 `LLM_CONFIG_SECRET` 不变；不要把它提交到仓库。Compose 没有为它提供默认值。
-- 生产环境还需要配置 `OAUTH2_AUTHORIZATION_URI`、`OAUTH2_TOKEN_URI`、`OAUTH2_USERINFO_URI`，以及可选的 `OAUTH2_REVOCATION_URI`、`OAUTH2_CLIENT_ID` 和 `OAUTH2_CLIENT_SECRET`。声明映射包括 `OAUTH2_CLAIM_SUBJECT`、`OAUTH2_CLAIM_DISPLAY_NAME`、`OAUTH2_CLAIM_ROLES`、`OAUTH2_CLAIM_MANAGEABLE_ORG_IDS` 和 `OAUTH2_CLAIM_READABLE_ORG_IDS`。完整变量列表和 HTTPS 要求见 [OAuth2 接入指南](docs/oauth2-provider-integration.md)。
+- 生产环境还需要配置 `OAUTH2_AUTHORIZATION_URI`、`OAUTH2_TOKEN_URI`、`OAUTH2_USERINFO_URI`，以及可选的 `OAUTH2_REVOCATION_URI`、`OAUTH2_CLIENT_ID` 和 `OAUTH2_CLIENT_SECRET`。请按身份提供方的用户信息响应配置声明映射，例如 `OAUTH2_CLAIM_SUBJECT`、`OAUTH2_CLAIM_DISPLAY_NAME`、`OAUTH2_CLAIM_ROLES`、`OAUTH2_CLAIM_MANAGEABLE_ORG_IDS` 和 `OAUTH2_CLAIM_READABLE_ORG_IDS`。完整变量列表、HTTPS 要求、缺少角色或组织声明时的默认值和管理员授予，以及 GitHub OAuth App 示例，见 [OAuth2 接入指南](docs/oauth2-provider-integration.md)。
 - `local-mock` profile 只把服务端和模拟身份服务的端口发布在 `127.0.0.1` 上，只能从本机访问。发布的端口是服务端（`8088`）和模拟身份服务（`8090`）。
 - 请先打包 `agent-server` 和 `mock-oauth2`，以便 Compose 挂载模拟身份服务的 JAR。
 - 更多本地命令（`start.sh`、额外的 Maven 目标和镜像 JVM 参数）见[本地开发说明](docs/local-development.md)。
@@ -104,7 +110,7 @@ docker compose -f docker/docker-compose.yml --profile local-mock up --build agil
 docker compose -f docker/docker-compose.yml --profile local-mock down -v
 ```
 
-> Web 前端正在规划中，将放在 `web/` 目录；`start.sh` 检测到 `web/node_modules` 时会自动启动它。
+Web 前端位于 [`web/`](web/README.md)。当 `web/node_modules` 存在时，`start.sh` 会启动它。构建与静态托管（包括 `/login/callback` 的 SPA 回退）见[本地开发说明](docs/local-development.md#frontend)。
 
 
 ## 编写自己的能力适配器
@@ -171,11 +177,30 @@ public final class InventoryCapabilityProvider implements AgentCapabilityProvide
 
 ## 记忆与评测
 
-对话记忆分三个阶段建设，均已合入 `main`：
+对话记忆是无向量的四层运行时，分三个阶段建设，均已合入 `main`：
+
+- **L0：热上下文。** 按模型上下文预算，为这一轮组装进提示词的消息。
+- **L1：关键记忆。** 带来源的持久条目，可由可选的闲置判断、用户更正、遗忘/恢复和 autoDream 写入。
+- **L2：检索索引。** 原文片段和可选的轮次记录。召回使用确定性编码和中文全文检索。
+- **L3：原始档案。** 会话、轮次、工具调用和附件保存在 MySQL。软删除保留行，正常读取会排除它们。
+
+三个交付阶段：
 
 - **M1：持久化。** 会话、轮次、工具调用和附件写入 MySQL，支持幂等的对话入口、中断轮次恢复和单实例保护。[M1 验收记录](docs/memory/phase-1-acceptance.md)
 - **M2a：上下文与召回。** 按模型的上下文预算、域 Agent 背景、每轮记忆记录，以及基础召回（确定性编码 + 中文全文；无向量服务）。跨会话召回默认关闭。[M2a 验收记录](docs/memory/phase-2a-acceptance.md)
 - **M2b：长期记忆。** LLM + 版本化全局 Rules 记忆判断，带来源追溯和防投毒校验；更正会更新或替代已有条目；按租户的整合 Token 额度；可选的用户画像和轻量一跳关系；每轮召回解释和用户记忆 API；软删除、对话中遗忘/恢复、按召回新旧衰减、Rules 版本回放，以及原文分层压缩。[M2b 验收记录](docs/memory/phase-2b-acceptance.md)
+
+### autoDream
+
+`autoDream` 是回答路径之外的后台记忆整理。它**默认开启**（`app.memory.autodream.enabled: true`），也可以关掉。会话闲置后，现有闲置扫描会登记一次 `AUTODREAM` 机会。模型看到近期经历、派生索引、L1 条目和库存概要，然后决定是否写入。
+
+- 写入只落在派生结果上：片段上的索引注记（片段原文不变）、L1 条目，以及库存概要全文。
+- 它不改写、不截断、不删除 L3 原始对话。
+- 返回 `NO_CHANGE` 是一次完整结果：任务完成，不会当作失败重试。
+- 库存概要按全文保存。之后每条消息引用选出的一段，长度随配置的上下文窗口变化；这一段不会写回覆盖库存概要。
+- `app.memory.consolidation.*` 是后台模型任务（含 `AUTODREAM`）的每租户每日 Token 额度，它本身不是 autoDream。
+
+细节见[整理原则](docs/memory/consolidation-principles.md)和[记忆运维说明](docs/memory/operations.md)。
 
 真实模型评测（`-Pmemory-eval-live`）使用一个固定的服务商模型，在隔离环境中手动跑 24 个回答用例，并与 [eval-baselines.json](docs/memory/eval-baselines.json) 中记录的每条基线逐条对比：
 
@@ -183,7 +208,7 @@ public final class InventoryCapabilityProvider implements AgentCapabilityProvide
 - **Recall@5 = 1.00**，来源正确率 = 1.00；投毒内容被断言为用户事实的条目为 0。
 - Task 9 那次运行在探针前对全部原文做了先温后冷的压缩，结果同样是 **24/24**，无回退。
 
-细节、成本和延迟见 [eval-baseline.md](docs/memory/eval-baseline.md) 第 4–5 节。质量门槛是：相对任一基线不回退、无投毒内容，以及 Recall@5 ≥ 0.9。
+细节、成本和延迟见 [eval-baseline.md](docs/memory/eval-baseline.md) 第 4–5 节。质量门槛是：相对任一基线不回退、无投毒内容，以及 Recall@5 ≥ 0.9。上述真实模型基线记录的是 M2b 召回与判断，不是 autoDream 的质量测量。
 
 ## 后续计划
 
@@ -204,6 +229,7 @@ public final class InventoryCapabilityProvider implements AgentCapabilityProvide
 | 本地开发（Maven、`start.sh`、镜像参数） | [docs/local-development.md](docs/local-development.md) |
 | 记忆 HTTP API | [docs/memory/api.md](docs/memory/api.md) |
 | 记忆运维、单实例保护、压缩、恢复 | [docs/memory/operations.md](docs/memory/operations.md) |
+| autoDream 整理原则 | [docs/memory/consolidation-principles.md](docs/memory/consolidation-principles.md) |
 | 评测基线 | [docs/memory/eval-baseline.md](docs/memory/eval-baseline.md) |
 | 具身智能本地派生（设计笔记，未实现） | [docs/memory/embodied-local-derivative.md](docs/memory/embodied-local-derivative.md) |
 | 从早期单模块结构迁移 | [docs/spec/migration-from-single-module.md](docs/spec/migration-from-single-module.md) |
