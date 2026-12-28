@@ -205,6 +205,7 @@ public final class InventoryCapabilityProvider implements AgentCapabilityProvide
 | 记忆 HTTP API | [docs/memory/api.md](docs/memory/api.md) |
 | 记忆运维、单实例保护、压缩、恢复 | [docs/memory/operations.md](docs/memory/operations.md) |
 | 评测基线 | [docs/memory/eval-baseline.md](docs/memory/eval-baseline.md) |
+| 具身智能本地派生（设计笔记，未实现） | [docs/memory/embodied-local-derivative.md](docs/memory/embodied-local-derivative.md) |
 | 从早期单模块结构迁移 | [docs/spec/migration-from-single-module.md](docs/spec/migration-from-single-module.md) |
 
 原文压缩的默认配置、zstd 温/冷分层及相关指标见[记忆运维说明](docs/memory/operations.md#原始消息分层压缩m2b-task-9默认关闭)。部署仅支持单实例（`replicas=1`）；同一命名空间出现第二个存活实例时，双方会记录 `INSTANCE_CONFLICT`，将 `/actuator/health` 标为 `OUT_OF_SERVICE`，并在只剩一个实例之前拒绝新的轮次（返回 503）。见[单实例保护](docs/memory/operations.md#单实例保护)。不要把该健康状态当作会重启容器的存活探针。
