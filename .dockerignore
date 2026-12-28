@@ -1,0 +1,16 @@
+.git
+.github
+**/.idea
+**/.vscode
+**/target
+**/*.class
+web/node_modules
+web/dist
+web/dist-ssr
+logs
+.superpowers
+.worktrees
+aoci.txt
+aoci.code.txt
+aoci.meta.txt
+.aoci

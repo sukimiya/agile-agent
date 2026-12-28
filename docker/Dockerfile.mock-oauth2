@@ -1,0 +1,28 @@
+# Multi-stage mock identity image for local demos only. Never expose this service publicly.
+
+FROM maven:3.10.3-eclipse-temurin-25 AS build
+WORKDIR /src
+
+COPY pom.xml .
+COPY agent-spi/pom.xml agent-spi/pom.xml
+COPY agent-server/pom.xml agent-server/pom.xml
+COPY mock-oauth2/pom.xml mock-oauth2/pom.xml
+COPY agent-spi/src agent-spi/src
+COPY agent-server/src agent-server/src
+COPY mock-oauth2/src mock-oauth2/src
+
+RUN mvn -pl mock-oauth2 -am -DskipTests package
+
+FROM eclipse-temurin:25-jre-alpine
+
+WORKDIR /app
+EXPOSE 8090
+
+COPY --from=build /src/mock-oauth2/target/agile-agent-mock-oauth2-0.0.1-SNAPSHOT-exec.jar /app/mock-oauth2.jar
+
+# Bind all interfaces inside the container so Compose peers and published loopback ports can reach it.
+# Host publishing still stays on 127.0.0.1 in docker-compose.demo.yml.
+ENV SERVER_ADDRESS=0.0.0.0
+ENV MOCK_OAUTH2_PORT=8090
+
+ENTRYPOINT ["java","-jar","/app/mock-oauth2.jar"]
